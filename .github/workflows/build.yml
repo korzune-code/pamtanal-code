@@ -1,6 +1,8 @@
 # Tests on every push and pull request. On a tag v*, also builds the standalone pamtanal-clips
 # for Windows, macOS (Apple silicon and Intel) and Linux, and attaches them to a DRAFT release:
 # check it on GitHub and publish it by hand (publishing is what the Zenodo integration archives).
+# The executables wait only for the Windows and Linux tests: hosted macOS runners can sit in the
+# queue for a long time, and every executable is smoke-tested by packaging/build.py anyway.
 # PyPI upload runs only when the repository variable PUBLISH_PYPI is "true" (trusted publishing).
 name: build
 
@@ -19,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -34,6 +36,15 @@ jobs:
       - name: tests
         if: runner.os != 'Linux'
         run: uv run pytest -v
+
+  test-macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --python 3.12
+      - run: uv run pytest -v
 
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -69,7 +80,9 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    # also when some build failed: the draft gets what was built, and re-running the failed
+    # builds later adds the missing files to the same draft
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result != 'skipped' }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -86,9 +99,13 @@ jobs:
         run: |
           cd release
           cat SHA256SUMS-*.txt > SHA256SUMS.txt && rm SHA256SUMS-*.txt
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "pamtanal-code $TAG" \
-            --notes "Standalone pamtanal-clips for Windows, macOS and Linux; see README.md for how to run them. Checksums in SHA256SUMS.txt." \
-            ./*
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber ./*
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "pamtanal-code $TAG" \
+              --notes "Standalone pamtanal-clips for Windows, macOS and Linux; see README.md for how to run them. Checksums in SHA256SUMS.txt." \
+              ./*
+          fi
 
   pypi:
     if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_PYPI == 'true'
