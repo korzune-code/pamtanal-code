@@ -26,6 +26,22 @@ pamtanal-clips PAMtanal/ clips/ --no-audio      # tables only
 pamtanal-clips PAMtanal/ clips/ --length 5 --hop 2.5 --min-overlap 0.5 --groups birds,anurans
 ```
 
+### Window and Windows executable
+
+`pamtanal-clips-gui` opens a window with the same options: choose the package and output
+folders, press *Generate clips*, follow the progress, and cancel at any time (clips already
+written are kept; generating again resumes).
+
+For Windows there is a standalone executable, `pamtanal-clips-<version>.exe`, that needs no
+Python. Double-clicked it opens the window; with arguments it is the command line:
+
+```
+pamtanal-clips-0.1.0.exe D:\PAMtanal D:\clips --no-audio
+```
+
+Build it with `powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1`, which writes
+`dist\pamtanal-clips-<version>.exe` and its SHA-256 checksum.
+
 ### The rule
 
 With the default settings the tool reproduces the clip counts of Figures 3 and 4 and

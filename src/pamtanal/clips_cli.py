@@ -14,16 +14,13 @@ Writes to OUT:
 from __future__ import annotations
 
 import argparse
-import hashlib
-import json
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 
 from . import __version__
-from .audio import write_audio
-from .clips import ClipSpec, build_clips
-from .package import GROUPS, RELEASE_KINDS, PackageError, load_package
+from .clips import ClipSpec
+from .package import GROUPS, RELEASE_KINDS, PackageError
+from .runner import RunOptions, generate
 
 
 def _list(value: str, allowed) -> tuple[str, ...]:
@@ -32,14 +29,6 @@ def _list(value: str, allowed) -> tuple[str, ...]:
     if bad or not items:
         raise argparse.ArgumentTypeError(f"choose from {', '.join(allowed)} (comma-separated)")
     return items
-
-
-def _sha256(path: Path) -> str:
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 def parser() -> argparse.ArgumentParser:
@@ -76,60 +65,24 @@ def parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = parser().parse_args(argv)
     rd = None if str(args.round_decimals).lower() == "none" else int(args.round_decimals)
+
+    def progress(n, total):
+        if n and (n == total or n % 100 == 0):
+            print(f"\r  audio: {n:,}/{total:,} recordings", end="\n" if n == total else "", flush=True)
+
     try:
-        spec = ClipSpec(length=args.length, hop=args.hop, min_overlap=args.min_overlap, round_decimals=rd)
-        pkg = load_package(args.package)
-        res = build_clips(pkg, spec, kinds=args.kinds, groups=args.groups,
-                          exhaustive_only=not args.all_recordings, positive_only=args.positive_only)
+        opt = RunOptions(
+            spec=ClipSpec(length=args.length, hop=args.hop, min_overlap=args.min_overlap, round_decimals=rd),
+            groups=args.groups, kinds=args.kinds, exhaustive_only=not args.all_recordings,
+            positive_only=args.positive_only, audio=not args.no_audio, fmt=args.format,
+            overwrite=args.overwrite, workers=args.workers)
+        generate(args.package, args.out, opt, log=print, progress=progress)
     except (PackageError, ValueError) as e:
         print(f"pamtanal-clips: {e}", file=sys.stderr)
         return 2
-
-    out = args.out
-    out.mkdir(parents=True, exist_ok=True)
-    labels = res.labels
-    if not args.no_audio:
-        def progress(n, total):
-            if n == total or n % 100 == 0:
-                print(f"\r  audio: {n}/{total} recordings", end="", flush=True)
-        cut = write_audio(pkg, res.grid, spec.length, out / "audio", args.format, args.overwrite,
-                          args.workers, progress)
-        print()
-        labels = labels.join(cut.set_index("clip_id")[["audio_path", "padded_s"]], on="clip_id")
-        first = labels.columns.get_loc("end_s") + 1
-        cols = list(labels.columns)
-        cols[first:first] = [cols.pop(cols.index("audio_path")), cols.pop(cols.index("padded_s"))]
-        labels = labels[cols]
-    labels.to_csv(out / "clips.csv", index=False, encoding="utf-8", lineterminator="\n")
-    res.classes.to_csv(out / "classes.csv", index=False, encoding="utf-8", lineterminator="\n")
-    res.unplaced.drop(columns=["group"], errors="ignore").to_csv(
-        out / "unplaced.csv", index=False, encoding="utf-8", lineterminator="\n")
-    settings = {
-        "tool": "pamtanal-clips", "version": __version__,
-        "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "package": {"name": pkg.name, "version": pkg.version, "root": str(pkg.root.resolve()),
-                    "annotations_sha256": _sha256(pkg.root / "tables" / "annotations.csv")},
-        "rule": spec.as_dict(),
-        "selection": {"groups": list(args.groups), "kinds": list(args.kinds),
-                      "exhaustive_only": not args.all_recordings, "positive_only": args.positive_only},
-        "audio": None if args.no_audio else {"format": args.format},
-        "counts": {
-            "recordings": int(res.grid["recording"].nunique()),
-            "recordings_left_out_not_exhaustive": res.dropped_recordings,
-            "clips": int(len(labels)),
-            "clips_with_a_label": int((labels["n_labels"] > 0).sum()),
-            "codes": int(len(res.classes)),
-            "annotations_in_no_clip": int(len(res.unplaced)),
-        },
-    }
-    (out / "settings.json").write_text(json.dumps(settings, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    c = settings["counts"]
-    print(f"{c['recordings']:,} recordings -> {c['clips']:,} clips of {spec.length:g} s "
-          f"({c['clips_with_a_label']:,} with at least one of {c['codes']} codes); "
-          f"{c['annotations_in_no_clip']:,} annotations fall in no clip (see unplaced.csv)")
-    if res.dropped_recordings:
-        print(f"note: {res.dropped_recordings} recordings with exhaustive = false left out")
-    print(f"written to {out}")
+    except KeyboardInterrupt:
+        print("\npamtanal-clips: interrupted; run again to resume (clips on disk are kept)", file=sys.stderr)
+        return 130
     return 0
 
 

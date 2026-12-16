@@ -5,4 +5,5 @@ __pycache__/
 pytest-cache-files-*/
 build/
 dist/
+packaging/build/
 *.egg-info/

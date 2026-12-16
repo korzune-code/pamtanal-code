@@ -16,8 +16,12 @@ dependencies = [
 pamtanal-clips = "pamtanal.clips_cli:main"
 pamtanal-validate = "pamtanal.validate_cli:main"
 
+[project.gui-scripts]
+pamtanal-clips-gui = "pamtanal.clips_gui:run"
+
 [dependency-groups]
 dev = ["pytest>=8"]
+build = ["pyinstaller>=6.10"]
 
 [build-system]
 requires = ["hatchling>=1.26"]
