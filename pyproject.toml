@@ -1,0 +1,30 @@
+[project]
+name = "pamtanal-code"
+version = "0.1.0"
+description = "Technical-validation scripts and the 3-s clip tool (pamtanal-clips) for the PAMtanal dataset"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.1",
+    "soundfile>=0.12",
+]
+
+[project.scripts]
+pamtanal-clips = "pamtanal.clips_cli:main"
+pamtanal-validate = "pamtanal.validate_cli:main"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pamtanal"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
