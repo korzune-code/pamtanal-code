@@ -41,6 +41,7 @@ packages = ["src/pamtanal"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+faulthandler_timeout = 120  # dumps every thread if a test hangs
 
 [tool.ruff]
 line-length = 120

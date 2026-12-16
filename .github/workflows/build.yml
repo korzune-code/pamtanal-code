@@ -21,6 +21,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -29,10 +30,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
-          xvfb-run -a uv run pytest -q
+          xvfb-run -a uv run pytest -v
       - name: tests
         if: runner.os != 'Linux'
-        run: uv run pytest -q
+        run: uv run pytest -v
 
   build:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -48,6 +49,7 @@ jobs:
           # built in an Ubuntu 22.04 container: the binary then runs on glibc 2.35 and newer
           - {name: linux-x86_64, os: ubuntu-latest, container: "ubuntu:22.04"}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     container: ${{ matrix.container }}
     steps:
       - name: system packages (Linux container)
