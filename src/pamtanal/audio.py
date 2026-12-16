@@ -4,6 +4,7 @@ Samples are copied as integers, so a clip holds exactly the samples of the recor
 that runs past the end of the file (the duration was rounded up, e.g. 59.99 s -> 60.0 s) is
 padded with silence to its full length, and the padding is reported in ``padded_s``.
 """
+
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
@@ -20,8 +21,7 @@ class Cancelled(RuntimeError):
     """The run was stopped by the user; clips already written are kept."""
 
 
-def _cut_one(src: Path, clips: pd.DataFrame, length: float, out_dir: Path, fmt: str, overwrite: bool,
-             cancel=None):
+def _cut_one(src: Path, clips: pd.DataFrame, length: float, out_dir: Path, fmt: str, overwrite: bool, cancel=None):
     padded = np.zeros(len(clips))
     written = 0
     with sf.SoundFile(src) as f:
@@ -47,8 +47,17 @@ def _cut_one(src: Path, clips: pd.DataFrame, length: float, out_dir: Path, fmt: 
     return padded, written
 
 
-def write_audio(pkg, grid: pd.DataFrame, length: float, out_dir: str | Path, fmt: str = "flac",
-                overwrite: bool = False, workers: int | None = None, progress=None, cancel=None) -> pd.DataFrame:
+def write_audio(
+    pkg,
+    grid: pd.DataFrame,
+    length: float,
+    out_dir: str | Path,
+    fmt: str = "flac",
+    overwrite: bool = False,
+    workers: int | None = None,
+    progress=None,
+    cancel=None,
+) -> pd.DataFrame:
     """Write every clip of *grid* to ``out_dir/<station>/<clip_id>.<fmt>``.
 
     Existing files are kept unless *overwrite*, so an interrupted run can be resumed. Returns
@@ -73,8 +82,7 @@ def write_audio(pkg, grid: pd.DataFrame, length: float, out_dir: str | Path, fmt
         progress(0, len(jobs))
     ex = ThreadPoolExecutor(max_workers=workers)
     try:
-        futs = [(idx, ex.submit(_cut_one, src, g.loc[idx], length, d, fmt, overwrite, cancel))
-                for idx, src, d in jobs]
+        futs = [(idx, ex.submit(_cut_one, src, g.loc[idx], length, d, fmt, overwrite, cancel)) for idx, src, d in jobs]
         for n, (idx, fut) in enumerate(futs, 1):
             padded, written = fut.result()
             g.loc[idx, "padded_s"] = np.round(padded, 6)

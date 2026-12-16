@@ -1,0 +1,102 @@
+# Tests on every push and pull request. On a tag v*, also builds the standalone pamtanal-clips
+# for Windows, macOS (Apple silicon and Intel) and Linux, and attaches them to a DRAFT release:
+# check it on GitHub and publish it by hand (publishing is what the Zenodo integration archives).
+# PyPI upload runs only when the repository variable PUBLISH_PYPI is "true" (trusted publishing).
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --python 3.12
+      - name: tests (Linux, with a virtual display for the window tests)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          xvfb-run -a uv run pytest -q
+      - name: tests
+        if: runner.os != 'Linux'
+        run: uv run pytest -q
+
+  build:
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: windows-x64, os: windows-latest}
+          - {name: macos-arm64, os: macos-14}
+          # Intel macOS runner: check the label is still offered when this runs
+          - {name: macos-x86_64, os: macos-15-intel}
+          # built in an Ubuntu 22.04 container: the binary then runs on glibc 2.35 and newer
+          - {name: linux-x86_64, os: ubuntu-latest, container: "ubuntu:22.04"}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - name: system packages (Linux container)
+        if: matrix.container
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates git binutils >/dev/null
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --python 3.12 --group build
+      - name: build, smoke-test and package
+        run: uv run --group build python packaging/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pamtanal-clips-${{ matrix.name }}
+          path: dist/release/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: draft release with the executables
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cd release
+          cat SHA256SUMS-*.txt > SHA256SUMS.txt && rm SHA256SUMS-*.txt
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --title "pamtanal-code $TAG" \
+            --notes "Standalone pamtanal-clips for Windows, macOS and Linux; see README.md for how to run them. Checksums in SHA256SUMS.txt." \
+            ./*
+
+  pypi:
+    if: startsWith(github.ref, 'refs/tags/v') && vars.PUBLISH_PYPI == 'true'
+    needs: test
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv build
+      - uses: pypa/gh-action-pypi-publish@release/v1

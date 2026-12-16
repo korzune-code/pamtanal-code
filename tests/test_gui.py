@@ -9,19 +9,29 @@ tk = pytest.importorskip("tkinter")
 from pamtanal import clips_gui  # noqa: E402
 
 
-@pytest.fixture
-def app(monkeypatch):
+@pytest.fixture(scope="session")
+def tk_root():
+    # one Tk for the session: creating and destroying several in a process can fail on Windows
     try:
         root = tk.Tk()
-    except tk.TclError:
-        pytest.skip("no display")
+    except tk.TclError as e:
+        pytest.skip(f"no display: {e}")
     root.withdraw()
+    yield root
+    root.destroy()
+
+
+@pytest.fixture
+def app(tk_root, monkeypatch):
+    window = tk.Toplevel(tk_root)
+    window.withdraw()
     errors = []
     monkeypatch.setattr(clips_gui.messagebox, "showerror", lambda title, msg, **kw: errors.append(msg))
-    a = clips_gui.App(root)
+    a = clips_gui.App(window)
     a.errors = errors
     yield a
-    root.destroy()
+    if window.winfo_exists():
+        window.destroy()
 
 
 def wait(app, timeout=60):

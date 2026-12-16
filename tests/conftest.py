@@ -16,6 +16,7 @@ Annotations (clip index after the arrow, default 3-s rule):
     R3  1 anura_unid  1.0-2.0    -> 0
         2 den_nan     4.0-5.0    -> 1
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -51,15 +52,69 @@ ANNOTATIONS = [  # stem, selection, begin, end, code
     ("ST02_P03_20220101_000000", 1, 1.0, 2.0, "anura_unid"),
     ("ST02_P03_20220101_000000", 2, 4.0, 5.0, "den_nan"),
 ]
-ANN_COLS = ["station", "site", "recording", "recording_date", "recording_time", "selection", "begin_time_s",
-            "end_time_s", "low_freq_hz", "high_freq_hz", "species_code", "kind", "scientific_name", "class",
-            "order", "family"]
-REC_COLS = ["station", "site", "recording", "label_file", "recording_date", "recording_time", "duration_s",
-            "sample_rate", "channels", "bit_depth", "n_annotations", "species_present", "exhaustive", "reviewed"]
-SITE_COLS = ["station", "site", "biome", "subregion", "state", "recorder", "sample_rate", "channels",
-             "period_start", "period_end", "n_recordings", "n_annotations", "total_duration_h"]
-SPECIES_COLS = ["group", "class", "order", "family", "scientific_name", "species_code", "status", "checklist",
-                "annotations", "recordings", "clips", "stations"]
+ANN_COLS = [
+    "station",
+    "site",
+    "recording",
+    "recording_date",
+    "recording_time",
+    "selection",
+    "begin_time_s",
+    "end_time_s",
+    "low_freq_hz",
+    "high_freq_hz",
+    "species_code",
+    "kind",
+    "scientific_name",
+    "class",
+    "order",
+    "family",
+]
+REC_COLS = [
+    "station",
+    "site",
+    "recording",
+    "label_file",
+    "recording_date",
+    "recording_time",
+    "duration_s",
+    "sample_rate",
+    "channels",
+    "bit_depth",
+    "n_annotations",
+    "species_present",
+    "exhaustive",
+    "reviewed",
+]
+SITE_COLS = [
+    "station",
+    "site",
+    "biome",
+    "subregion",
+    "state",
+    "recorder",
+    "sample_rate",
+    "channels",
+    "period_start",
+    "period_end",
+    "n_recordings",
+    "n_annotations",
+    "total_duration_h",
+]
+SPECIES_COLS = [
+    "group",
+    "class",
+    "order",
+    "family",
+    "scientific_name",
+    "species_code",
+    "status",
+    "checklist",
+    "annotations",
+    "recordings",
+    "clips",
+    "stations",
+]
 
 
 def _date(stem):
@@ -78,49 +133,105 @@ def build_package(root: Path) -> Path:
         st, si = stem.split("_")[:2]
         date, time = _date(stem)
         kind, name, cls, order, fam = TAXA[code]
-        ann_rows.append([st, si, f"{stem}.flac", date, time, sel, b, e, 500.0, 3000.0, code, kind, name, cls,
-                         order, fam])
+        ann_rows.append(
+            [st, si, f"{stem}.flac", date, time, sel, b, e, 500.0, 3000.0, code, kind, name, cls, order, fam]
+        )
     ann = pd.DataFrame(ann_rows, columns=ANN_COLS)
     rec_rows = []
     for st, si, stem, dur in RECORDINGS:
         a = ann[ann.recording == f"{stem}.flac"]
         date, time = _date(stem)
-        rec_rows.append([st, si, f"{stem}.flac", f"{stem}.Table.1.selections.txt", date, time, dur, SR, 1, 16,
-                         len(a), "|".join(sorted(set(a.species_code))), "true", "true"])
+        rec_rows.append(
+            [
+                st,
+                si,
+                f"{stem}.flac",
+                f"{stem}.Table.1.selections.txt",
+                date,
+                time,
+                dur,
+                SR,
+                1,
+                16,
+                len(a),
+                "|".join(sorted(set(a.species_code))),
+                "true",
+                "true",
+            ]
+        )
         d = root / "stations" / st
         (d / "recordings").mkdir(parents=True, exist_ok=True)
         (d / "annotations").mkdir(parents=True, exist_ok=True)
         x = (rng.standard_normal(int(round(dur * SR))) * 1000).astype(np.int16)
         sf.write(d / "recordings" / f"{stem}.flac", x, SR, subtype="PCM_16")
-        raven = pd.DataFrame({
-            "Selection": a.selection, "View": "Spectrogram 1", "Channel": 1,
-            "Begin Time (s)": a.begin_time_s.map("{:.6f}".format), "End Time (s)": a.end_time_s.map("{:.6f}".format),
-            "Low Freq (Hz)": a.low_freq_hz.map("{:.1f}".format), "High Freq (Hz)": a.high_freq_hz.map("{:.1f}".format),
-            "Begin File": f"{stem}.flac", "Label": a.species_code})
+        raven = pd.DataFrame(
+            {
+                "Selection": a.selection,
+                "View": "Spectrogram 1",
+                "Channel": 1,
+                "Begin Time (s)": a.begin_time_s.map("{:.6f}".format),
+                "End Time (s)": a.end_time_s.map("{:.6f}".format),
+                "Low Freq (Hz)": a.low_freq_hz.map("{:.1f}".format),
+                "High Freq (Hz)": a.high_freq_hz.map("{:.1f}".format),
+                "Begin File": f"{stem}.flac",
+                "Label": a.species_code,
+            }
+        )
         raven.to_csv(d / "annotations" / f"{stem}.Table.1.selections.txt", sep="\t", index=False, lineterminator="\n")
         (d / "metadata.json").write_text("{}", encoding="utf-8")
     rec = pd.DataFrame(rec_rows, columns=REC_COLS)
     sites = []
     for (st, si), g in rec.groupby(["station", "site"]):
-        sites.append([st, si, "Pantanal", "Abobral", "MS", "AudioMoth", SR, 1, g.recording_date.min(),
-                      g.recording_date.max(), len(g), int(g.n_annotations.sum()), round(g.duration_s.sum() / 3600, 2)])
+        sites.append(
+            [
+                st,
+                si,
+                "Pantanal",
+                "Abobral",
+                "MS",
+                "AudioMoth",
+                SR,
+                1,
+                g.recording_date.min(),
+                g.recording_date.max(),
+                len(g),
+                int(g.n_annotations.sum()),
+                round(g.duration_s.sum() / 3600, 2),
+            ]
+        )
     sites = pd.DataFrame(sites, columns=SITE_COLS)
     ident = ann[ann.kind.isin(["species", "domestic"])]
     clips = {"den_nan": 3, "lep_ver": 2, "gal_gal": 1}  # by hand, from the table in the docstring
     sp = []
     for code, g in ident.groupby("species_code"):
         kind, name, cls, order, fam = TAXA[code]
-        sp.append(["domestic" if kind == "domestic" else {"Aves": "birds", "Amphibia": "anurans"}[cls], cls, order,
-                   fam, name, code, "domestic" if kind == "domestic" else "wild", "x", len(g), g.recording.nunique(),
-                   clips[code], g.station.nunique()])
+        sp.append(
+            [
+                "domestic" if kind == "domestic" else {"Aves": "birds", "Amphibia": "anurans"}[cls],
+                cls,
+                order,
+                fam,
+                name,
+                code,
+                "domestic" if kind == "domestic" else "wild",
+                "x",
+                len(g),
+                g.recording.nunique(),
+                clips[code],
+                g.station.nunique(),
+            ]
+        )
     sp = pd.DataFrame(sp, columns=SPECIES_COLS)
     t = root / "tables"
     t.mkdir(parents=True, exist_ok=True)
     tables = {"annotations": ann, "recordings": rec, "sites": sites, "species": sp}
     for name, df in tables.items():
         df.to_csv(t / f"{name}.csv", index=False, lineterminator="\n")
-    dp = {"name": "pamtanal-test", "version": "0.0.1",
-          "resources": [{"name": n, "path": f"tables/{n}.csv", "schema": _schema(df)} for n, df in tables.items()]}
+    dp = {
+        "name": "pamtanal-test",
+        "version": "0.0.1",
+        "resources": [{"name": n, "path": f"tables/{n}.csv", "schema": _schema(df)} for n, df in tables.items()],
+    }
     (root / "datapackage.json").write_text(json.dumps(dp, indent=2), encoding="utf-8")
     write_checksums(root)
     return root

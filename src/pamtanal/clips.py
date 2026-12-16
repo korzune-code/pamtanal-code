@@ -15,6 +15,7 @@ Defaults reproduce the paper:
 Presence is keyed on ``species_code``, which maps one to one to ``scientific_name`` in the
 release (Supplementary Table 3); unidentified birds and anurans keep their own codes.
 """
+
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
@@ -81,8 +82,8 @@ def clip_grid(recordings: pd.DataFrame, spec: ClipSpec) -> pd.DataFrame:
     g.insert(1, "clip", k.astype(np.int64))
     g.insert(2, "start_s", np.round(start, 6))
     g.insert(3, "end_s", np.round(start + spec.length, 6))
-    ms = pd.Series(np.round(start * 1000).astype(np.int64), index=g.index).astype(str).str.zfill(7)
-    g.insert(0, "clip_id", g["recording"].map(stem) + "_" + ms)  # stem + start in ms
+    start_ms = pd.Series(np.round(start * 1000).astype(np.int64), index=g.index).astype(str).str.zfill(7)
+    g.insert(0, "clip_id", g["recording"].map(stem) + "_" + start_ms)
     return g
 
 
@@ -127,13 +128,15 @@ def presence(annotations: pd.DataFrame, recordings: pd.DataFrame, spec: ClipSpec
     need = np.minimum(spec.min_overlap, (e[row] - b[row]) / 2)
     ok = (ov > 0) & (ov >= need)
     row, k = row[ok], k[ok]
-    present = pd.DataFrame({
-        "recording": a["recording"].to_numpy()[row],
-        "clip": k,
-        "species_code": a["species_code"].to_numpy()[row],
-        "kind": a["kind"].to_numpy()[row],
-        "group": a["group"].to_numpy()[row] if "group" in a else "",
-    }).drop_duplicates(["recording", "clip", "species_code"], ignore_index=True)
+    present = pd.DataFrame(
+        {
+            "recording": a["recording"].to_numpy()[row],
+            "clip": k,
+            "species_code": a["species_code"].to_numpy()[row],
+            "kind": a["kind"].to_numpy()[row],
+            "group": a["group"].to_numpy()[row],
+        }
+    ).drop_duplicates(["recording", "clip", "species_code"], ignore_index=True)
     placed = np.zeros(len(a), dtype=bool)
     placed[row] = True
     return present, a[~placed]
@@ -148,23 +151,21 @@ def flag_alone(present: pd.DataFrame) -> pd.DataFrame:
     """
     p = present.copy()
     ident = p["kind"].isin(IDENTIFIED_KINDS)
-    keys = [p["recording"], p["clip"]]
-    n_ident = ident.groupby(keys).transform("sum")
-    n_any = p.groupby(["recording", "clip"])["species_code"].transform("size")
-    p["only_identified"] = ident & n_ident.eq(1)
-    p["only_any"] = n_any.eq(1)
+    same_clip = [p["recording"], p["clip"]]
+    p["only_identified"] = ident & ident.groupby(same_clip).transform("sum").eq(1)
+    p["only_any"] = ident.groupby(same_clip).transform("size").eq(1)
     return p
 
 
 def code_info(annotations: pd.DataFrame) -> pd.DataFrame:
     """One row per code: name, kind, group and taxonomy, and annotation, recording counts."""
-    a = annotations
-    cols = [c for c in ("scientific_name", "kind", "group", "class", "order", "family") if c in a]
-    info = a.groupby("species_code")[cols].first()
-    info["annotations"] = a.groupby("species_code").size()
-    info["recordings"] = a.groupby("species_code")["recording"].nunique()
-    if "station" in a:
-        info["stations"] = a.groupby("species_code")["station"].nunique()
+    by_code = annotations.groupby("species_code")
+    cols = [c for c in ("scientific_name", "kind", "group", "class", "order", "family") if c in annotations]
+    info = by_code[cols].first()
+    info["annotations"] = by_code.size()
+    info["recordings"] = by_code["recording"].nunique()
+    if "station" in annotations:
+        info["stations"] = by_code["station"].nunique()
     return info
 
 
@@ -178,25 +179,24 @@ def class_order(info: pd.DataFrame) -> list[str]:
 
 def label_table(grid: pd.DataFrame, present: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     """Wide table: one row per clip of *grid*, one 0/1 column per code in *columns*."""
-    wide = (present.assign(v=np.int8(1))
-            .pivot_table(index=["recording", "clip"], columns="species_code", values="v",
-                         aggfunc="max", fill_value=0))
+    wide = present.assign(v=np.int8(1)).pivot_table(
+        index=["recording", "clip"], columns="species_code", values="v", aggfunc="max", fill_value=0
+    )
     wide = wide.reindex(columns=columns, fill_value=0)
     out = grid.join(wide, on=["recording", "clip"])
     out[columns] = out[columns].fillna(0).astype(np.int8)
-    out.insert(out.columns.get_loc(columns[0]) if columns else len(out.columns), "n_labels",
-               out[columns].sum(axis=1).astype(np.int16) if columns else 0)
+    out.insert(len(grid.columns), "n_labels", out[columns].sum(axis=1).astype(np.int16))
     return out
 
 
 def class_summary(info: pd.DataFrame, present: pd.DataFrame) -> pd.DataFrame:
     """Per-code counts of clips (Figures 3-4, Supplementary Table 1)."""
     p = flag_alone(present)
-    c = p.groupby("species_code").agg(clips=("clip", "size"), clips_only_identified=("only_identified", "sum"),
-                                      clips_only_any=("only_any", "sum"))
-    s = info.join(c).fillna({"clips": 0, "clips_only_identified": 0, "clips_only_any": 0})
-    for col in ("clips", "clips_only_identified", "clips_only_any"):
-        s[col] = s[col].astype(np.int64)
+    c = p.groupby("species_code").agg(
+        clips=("clip", "size"), clips_only_identified=("only_identified", "sum"), clips_only_any=("only_any", "sum")
+    )
+    s = info.join(c)
+    s[c.columns] = s[c.columns].fillna(0).astype(np.int64)
     return s.loc[class_order(info)].reset_index()
 
 
@@ -211,8 +211,14 @@ class ClipResult:
     dropped_recordings: int  # recordings left out by the exhaustive filter
 
 
-def build_clips(pkg, spec: ClipSpec = ClipSpec(), kinds=RELEASE_KINDS, groups=GROUPS,
-                exhaustive_only: bool = True, positive_only: bool = False) -> ClipResult:
+def build_clips(
+    pkg,
+    spec: ClipSpec = ClipSpec(),
+    kinds=RELEASE_KINDS,
+    groups=GROUPS,
+    exhaustive_only: bool = True,
+    positive_only: bool = False,
+) -> ClipResult:
     """The whole clip set of a package, as ``pamtanal-clips`` writes it."""
     rec = pkg.recordings
     dropped = 0

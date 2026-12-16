@@ -3,29 +3,48 @@
 Only the released files are used: ``datapackage.json``, ``tables/*.csv`` and
 ``stations/<STATION>/{recordings,annotations}/``. Nothing is ever written to the package.
 """
+
 from __future__ import annotations
 
+import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
 
-#: columns read as text, whatever they look like (codes such as "001" must not become numbers)
+# read as text whatever they look like, so that a code such as "001" stays a code
 TEXT_COLUMNS = {
-    "station", "site", "recording", "label_file", "recording_date", "recording_time",
-    "species_code", "kind", "scientific_name", "class", "order", "family", "species_present",
-    "biome", "subregion", "state", "recorder", "period_start", "period_end", "status",
-    "checklist", "group", "full_name", "municipality", "habitat", "schedule", "annotation_scope",
-    "annotated_taxa", "intensity",
+    "station",
+    "site",
+    "recording",
+    "label_file",
+    "recording_date",
+    "recording_time",
+    "species_code",
+    "kind",
+    "scientific_name",
+    "class",
+    "order",
+    "family",
+    "species_present",
+    "biome",
+    "subregion",
+    "state",
+    "recorder",
+    "period_start",
+    "period_end",
+    "status",
+    "checklist",
+    "group",
 }
 BOOLEAN_COLUMNS = {"exhaustive", "reviewed"}
 
-#: kinds published in the release (Supplementary Table 2)
+# Supplementary Table 2
 RELEASE_KINDS = ("species", "domestic", "unidentified")
 IDENTIFIED_KINDS = ("species", "domestic")
 
-#: analysis groups used in the paper (Figures 3 and 4, Supplementary Table 1)
+# analysis groups of Figures 3-4 and Supplementary Table 1
 CLASS_GROUP = {"Aves": "birds", "Amphibia": "anurans", "Mammalia": "mammals", "Reptilia": "reptiles"}
 GROUPS = ("birds", "anurans", "mammals", "reptiles", "domestic")
 
@@ -49,13 +68,11 @@ def read_table(path: Path) -> pd.DataFrame:
     head = pd.read_csv(path, nrows=0, encoding="utf-8").columns
     dtype = {c: str for c in head if c in TEXT_COLUMNS or c in BOOLEAN_COLUMNS}
     # only an empty field is missing: "NA" or "nan" could be a code
-    df = pd.read_csv(path, dtype=dtype, keep_default_na=False, na_values=[""],
-                     encoding="utf-8", low_memory=False)
+    df = pd.read_csv(path, dtype=dtype, keep_default_na=False, na_values=[""], encoding="utf-8", low_memory=False)
     for c in dtype:
         df[c] = df[c].fillna("")
-    for c in head:
-        if c in BOOLEAN_COLUMNS:
-            df[c] = _parse_bool(df[c])
+    for c in BOOLEAN_COLUMNS & set(head):
+        df[c] = _parse_bool(df[c])
     return df
 
 
@@ -63,7 +80,15 @@ def stem(filename: str) -> str:
     """``ST09_P34_20210919_193000.flac`` or its Raven table -> ``ST09_P34_20210919_193000``."""
     if filename.endswith(RAVEN_SUFFIX):
         return filename[: -len(RAVEN_SUFFIX)]
-    return filename.rsplit(".", 1)[0] if "." in filename else filename
+    return filename.rsplit(".", 1)[0]
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
 
 
 def group_of(kind: pd.Series, cls: pd.Series) -> pd.Series:
@@ -81,7 +106,6 @@ class Package:
     recordings: pd.DataFrame
     sites: pd.DataFrame
     species: pd.DataFrame | None = None
-    extra_tables: dict[str, pd.DataFrame] = field(default_factory=dict)
 
     @property
     def name(self) -> str:

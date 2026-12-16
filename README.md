@@ -1,4 +1,4 @@
-﻿# pamtanal-code
+# pamtanal-code
 
 Code that accompanies the PAMtanal Data Descriptor. Both tools read the released package
 alone (the folder with `datapackage.json`) and never write to it.
@@ -10,13 +10,15 @@ alone (the folder with `datapackage.json`) and never write to it.
 
 ## Install
 
-Python 3.10 or newer.
+With Python 3.10 or newer:
 
 ```
-pip install .
+pipx install pamtanal          # or: pip install pamtanal
 ```
 
-or, with [uv](https://docs.astral.sh/uv/), `uv sync` and prefix the commands below with `uv run`.
+From a copy of this repository, `pip install .`, or with [uv](https://docs.astral.sh/uv/)
+`uv sync` and prefix the commands below with `uv run`. Without Python, use the standalone
+programs of each release (see *Window and standalone programs* below).
 
 ## pamtanal-clips
 
@@ -26,21 +28,40 @@ pamtanal-clips PAMtanal/ clips/ --no-audio      # tables only
 pamtanal-clips PAMtanal/ clips/ --length 5 --hop 2.5 --min-overlap 0.5 --groups birds,anurans
 ```
 
-### Window and Windows executable
+### Window and standalone programs
 
 `pamtanal-clips-gui` opens a window with the same options: choose the package and output
 folders, press *Generate clips*, follow the progress, and cancel at any time (clips already
 written are kept; generating again resumes).
 
-For Windows there is a standalone executable, `pamtanal-clips-<version>.exe`, that needs no
-Python. Double-clicked it opens the window; with arguments it is the command line:
+Each release also carries standalone programs that need no Python. Opened with no arguments
+they show the window; given arguments they are the command line. Check a download against
+`SHA256SUMS.txt`.
+
+| System | File | Run it |
+| :-- | :-- | :-- |
+| Windows 10/11 | `pamtanal-clips-<version>-windows-x64.exe` | double-click; or `pamtanal-clips-<version>-windows-x64.exe D:\PAMtanal D:\clips` |
+| macOS 11+, Apple silicon | `pamtanal-clips-<version>-macos-arm64.zip` | unzip, open *PAMtanal clips* (see below) |
+| macOS 11+, Intel | `pamtanal-clips-<version>-macos-x86_64.zip` | as above |
+| Linux x86-64, glibc 2.35+ (Ubuntu 22.04 or newer) | `pamtanal-clips-<version>-linux-x86_64.tar.gz` | `tar xzf` it, then `./pamtanal-clips` (window) or `./pamtanal-clips ~/PAMtanal ~/clips` |
+
+The programs are not signed. **Windows** may show a SmartScreen notice the first time
+(*More info* → *Run anyway*). **macOS** refuses to open an app from an unidentified
+developer: right-click *PAMtanal clips* → *Open* → *Open*, once; or remove the quarantine flag
+with `xattr -dr com.apple.quarantine "PAMtanal clips.app"`. On macOS the command line is
+`"PAMtanal clips.app/Contents/MacOS/pamtanal-clips" ~/PAMtanal ~/clips`. The window on **Linux**
+needs a desktop session; on a server, use the command line.
+
+To build the program for the system you are on (PyInstaller cannot build for another system):
 
 ```
-pamtanal-clips-0.1.0.exe D:\PAMtanal D:\clips --no-audio
+uv run --group build python packaging/build.py
 ```
 
-Build it with `powershell -ExecutionPolicy Bypass -File packaging\build_exe.ps1`, which writes
-`dist\pamtanal-clips-<version>.exe` and its SHA-256 checksum.
+It builds with PyInstaller, runs the result on a small synthetic package as a smoke test, and
+writes the release file and its checksum to `dist/release/`. The GitHub workflow
+(`.github/workflows/build.yml`) does this on Windows, macOS and Linux for every `v*` tag and
+attaches the files to a draft release.
 
 ### The rule
 

@@ -4,10 +4,11 @@ Each check counts the records it looked at and the records that failed, and keep
 examples of each failure. The eleven checks of Supplementary Table 3 come first, in its order;
 the checks marked ``extra`` are not in the table but guard claims made elsewhere in the paper.
 """
+
 from __future__ import annotations
 
-import hashlib
 import re
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,11 +18,16 @@ import pandas as pd
 import soundfile as sf
 
 from .clips import ClipSpec, build_clips
-from .package import IDENTIFIED_KINDS, RELEASE_KINDS, Package, read_table, stem
+from .package import IDENTIFIED_KINDS, RELEASE_KINDS, Package, read_table, sha256_file, stem
 
 STEM_RE = re.compile(r"^(?P<station>[^_]+)_(?P<site>[^_]+)_(?P<date>\d{8})_(?P<time>\d{6})$")
-RAVEN_COLS = ["Selection", "Begin Time (s)", "End Time (s)", "Low Freq (Hz)", "High Freq (Hz)"]
-#: label codes and kinds that mean human voice or music (removed before release, Methods)
+RAVEN_COLUMNS = ["Selection", "Begin Time (s)", "End Time (s)", "Low Freq (Hz)", "High Freq (Hz)"]
+RAVEN_BOUNDS = [
+    ("Begin Time (s)", "begin_time_s", "raven_time_tol"),
+    ("End Time (s)", "end_time_s", "raven_time_tol"),
+    ("Low Freq (Hz)", "low_freq_hz", "raven_freq_tol"),
+    ("High Freq (Hz)", "high_freq_hz", "raven_freq_tol"),
+]
 VOICE_CODES = frozenset({"human", "anthro", "voice", "voz", "music", "musica", "speech", "hom_sap"})
 VOICE_KINDS = frozenset({"anthropophony"})
 MAX_EXAMPLES = 20
@@ -34,12 +40,13 @@ class Options:
     raven_time_tol: float = 1e-5  # s, Raven writes 6 decimals
     raven_freq_tol: float = 0.05  # Hz, Raven writes 1 decimal
     hours_tol: float = 0.006  # h, total_duration_h is published with 2 decimals
-    raven_labels: bool = True  # the Raven Label must equal species_code
-    audio: bool = True  # decode every audio file (slow)
-    checksums: bool = False  # verify checksums.sha256 (slow: reads every file)
+    raven_labels: bool = True
+    audio: bool = True
+    checksums: bool = False
     voice_codes: frozenset = VOICE_CODES
-    curation_flags: set[str] | None = None  # recordings flagged with voice or music in the curation records
+    curation_flags: set[str] | None = None
     workers: int | None = None
+    progress: Callable[[str, int, int], None] | None = None
 
 
 @dataclass
@@ -71,13 +78,22 @@ class Check:
         return "pass" if self.failed == 0 else "FAIL"
 
     def as_dict(self) -> dict:
-        return {"key": self.key, "check": self.name, "criterion": self.criterion, "unit": self.unit,
-                "extra": self.extra, "records_checked": self.checked, "failures": self.failed,
-                "status": self.status, "skipped": self.skipped, "note": self.note, "examples": self.examples}
+        return {
+            "key": self.key,
+            "check": self.name,
+            "criterion": self.criterion,
+            "unit": self.unit,
+            "extra": self.extra,
+            "records_checked": self.checked,
+            "failures": self.failed,
+            "status": self.status,
+            "skipped": self.skipped,
+            "note": self.note,
+            "examples": self.examples,
+        }
 
 
-# ------------------------------------------------------------------------------------------ helpers
-def _rec_index(pkg: Package) -> pd.DataFrame:
+def _recordings_by_name(pkg: Package) -> pd.DataFrame:
     return pkg.recordings.drop_duplicates("recording").set_index("recording")
 
 
@@ -85,22 +101,41 @@ def _files(folder: Path) -> set[str]:
     return {p.name for p in folder.iterdir() if p.is_file()} if folder.is_dir() else set()
 
 
-# ------------------------------------------------------------------------------- Supplementary Table 3
+def _annotations_with_recording(pkg: Package) -> pd.DataFrame:
+    """Annotations with the duration and sample rate of their recording, and an ``_id`` for messages."""
+    a = pkg.annotations.reset_index(drop=True)
+    r = _recordings_by_name(pkg)
+    a["_dur"] = a["recording"].map(r["duration_s"]).astype(float)
+    a["_sr"] = a["recording"].map(r["sample_rate"]).astype(float)
+    a["_id"] = a["recording"] + "#" + a["selection"].astype(str)
+    return a
+
+
+def _fail_rows(c: Check, a: pd.DataFrame, mask: pd.Series, describe: Callable[[int], str]) -> None:
+    for i in np.flatnonzero(mask.to_numpy()):
+        c.fail(a.at[i, "_id"], f"{a.at[i, '_id']}: {describe(i)}")
+
+
 def check_pairing(pkg: Package, opt: Options) -> Check:
-    c = Check("pairing", "File pairing", "every annotation has its recording; every recording has its "
-              "selection table; pairing recoverable from the file stem", "recordings")
+    c = Check(
+        "pairing",
+        "File pairing",
+        "every annotation has its recording; every recording has its selection table; "
+        "pairing recoverable from the file stem",
+        "recordings",
+    )
     rec = pkg.recordings
     c.checked = len(rec)
-    dup = rec[rec["recording"].duplicated(keep=False)]
-    for r in sorted(set(dup["recording"])):
-        c.fail(r, f"{r}: listed {int((rec['recording'] == r).sum())} times in recordings.csv")
-    known = set(rec["recording"])
-    for r in sorted(set(pkg.annotations["recording"]) - known):
-        c.fail(r, f"{r}: in annotations.csv, not in recordings.csv")
+    for r, n in rec["recording"].value_counts().items():
+        if n > 1:
+            c.fail(r, f"{r}: listed {n} times in recordings.csv")
     annotated = set(pkg.annotations["recording"])
+    for r in sorted(annotated - set(rec["recording"])):
+        c.fail(r, f"{r}: in annotations.csv, not in recordings.csv")
+
     stations = set(rec["station"])
-    listed_audio: dict[str, set] = {s: set() for s in stations}
-    listed_raven: dict[str, set] = {s: set() for s in stations}
+    listed_audio = {s: set() for s in stations}
+    listed_raven = {s: set() for s in stations}
     for st, r, lf in zip(rec["station"], rec["recording"], rec["label_file"]):
         listed_audio[st].add(r)
         listed_raven[st].add(lf)
@@ -115,100 +150,98 @@ def check_pairing(pkg: Package, opt: Options) -> Check:
             c.fail(r, f"{r}: selection table {lf} missing in stations/{st}/annotations/")
         if stem(r) != stem(lf):
             c.fail(r, f"{r}: paired with {lf}, a different stem")
-    folders = {p.name for p in (pkg.root / "stations").iterdir() if p.is_dir()} if (pkg.root / "stations").is_dir() else set()
+
+    stations_dir = pkg.root / "stations"
+    folders = {p.name for p in stations_dir.iterdir() if p.is_dir()} if stations_dir.is_dir() else set()
     for st in sorted(folders - stations):
         c.fail(f"folder:{st}", f"stations/{st}/ has no row in recordings.csv")
     for st in sorted(stations):
-        for name in sorted(_files(pkg.root / "stations" / st / "recordings") - listed_audio[st]):
-            c.fail(f"file:{st}/{name}", f"stations/{st}/recordings/{name} is not in recordings.csv")
-        for name in sorted(_files(pkg.root / "stations" / st / "annotations") - listed_raven[st]):
-            c.fail(f"file:{st}/{name}", f"stations/{st}/annotations/{name} is not in recordings.csv")
+        for sub, listed in (("recordings", listed_audio[st]), ("annotations", listed_raven[st])):
+            for name in sorted(_files(stations_dir / st / sub) - listed):
+                c.fail(f"file:{st}/{name}", f"stations/{st}/{sub}/{name} is not in recordings.csv")
     return c
-
-
-def _annotation_frame(pkg: Package) -> pd.DataFrame:
-    a = pkg.annotations.reset_index(drop=True)
-    r = _rec_index(pkg)
-    a = a.assign(_dur=a["recording"].map(r["duration_s"]).astype(float),
-                 _sr=a["recording"].map(r["sample_rate"]).astype(float))
-    a["_id"] = a["recording"] + "#" + a["selection"].astype(str)
-    return a
 
 
 def check_time(pkg: Package, opt: Options) -> Check:
     c = Check("time", "Time bounds", "0 ≤ `begin_time_s` < `end_time_s` ≤ `duration_s`", "annotations")
-    a = _annotation_frame(pkg)
+    a = _annotations_with_recording(pkg)
     c.checked = len(a)
     b, e, d = a["begin_time_s"], a["end_time_s"], a["_dur"]
-    for mask, why in ((b < 0, "begins before 0 s"), (~(b < e), "does not end after it begins"),
-                      (e > d + opt.time_tol, "ends after the recording"), (d.isna(), "recording has no duration")):
-        for i in np.flatnonzero(mask.to_numpy()):
-            c.fail(a.at[i, "_id"], f"{a.at[i, '_id']}: {why} ({b.iat[i]:.6f}–{e.iat[i]:.6f} s, duration {d.iat[i]:.6f} s)")
+    for mask, why in (
+        (b < 0, "begins before 0 s"),
+        (~(b < e), "does not end after it begins"),
+        (e > d + opt.time_tol, "ends after the recording"),
+        (d.isna(), "recording has no duration"),
+    ):
+        _fail_rows(c, a, mask, lambda i, why=why: f"{why} ({b[i]:.6f}–{e[i]:.6f} s, duration {d[i]:.6f} s)")
     c.note = f"tolerance {opt.time_tol:g} s on the end"
     return c
 
 
 def check_freq(pkg: Package, opt: Options) -> Check:
     c = Check("freq", "Frequency bounds", "0 ≤ `low_freq_hz` < `high_freq_hz` ≤ `sample_rate`/2", "annotations")
-    a = _annotation_frame(pkg)
+    a = _annotations_with_recording(pkg)
     c.checked = len(a)
     lo, hi, nyq = a["low_freq_hz"], a["high_freq_hz"], a["_sr"] / 2
-    for mask, why in ((lo < 0, "low bound below 0 Hz"), (~(lo < hi), "low bound not below high bound"),
-                      (hi > nyq, "high bound above Nyquist"), (nyq.isna(), "recording has no sample rate")):
-        for i in np.flatnonzero(mask.to_numpy()):
-            c.fail(a.at[i, "_id"], f"{a.at[i, '_id']}: {why} ({lo.iat[i]:g}–{hi.iat[i]:g} Hz, Nyquist {nyq.iat[i]:g})")
+    for mask, why in (
+        (lo < 0, "low bound below 0 Hz"),
+        (~(lo < hi), "low bound not below high bound"),
+        (hi > nyq, "high bound above Nyquist"),
+        (nyq.isna(), "recording has no sample rate"),
+    ):
+        _fail_rows(c, a, mask, lambda i, why=why: f"{why} ({lo[i]:g}–{hi[i]:g} Hz, Nyquist {nyq[i]:g})")
     return c
 
 
 def check_degenerate(pkg: Package, opt: Options) -> Check:
     c = Check("degenerate", "Degenerate boxes", "zero duration or zero bandwidth", "annotations")
-    a = _annotation_frame(pkg)
+    a = _annotations_with_recording(pkg)
     c.checked = len(a)
-    mask = (a["end_time_s"] - a["begin_time_s"]).abs().lt(1e-9) | (a["high_freq_hz"] - a["low_freq_hz"]).abs().lt(1e-9)
-    for i in np.flatnonzero(mask.to_numpy()):
-        c.fail(a.at[i, "_id"], f"{a.at[i, '_id']}: zero duration or zero bandwidth")
+    zero_time = (a["end_time_s"] - a["begin_time_s"]).abs() < 1e-9
+    zero_band = (a["high_freq_hz"] - a["low_freq_hz"]).abs() < 1e-9
+    _fail_rows(c, a, zero_time | zero_band, lambda i: "zero duration or zero bandwidth")
     return c
 
 
 def check_duplicates(pkg: Package, opt: Options) -> Check:
     c = Check("duplicates", "Duplicates", "same recording, same bounds, same code", "annotations")
-    a = _annotation_frame(pkg)
+    a = _annotations_with_recording(pkg)
     c.checked = len(a)
-    keys = ["recording", "begin_time_s", "end_time_s", "low_freq_hz", "high_freq_hz", "species_code"]
-    dup = a.duplicated(keys, keep="first")
-    for i in np.flatnonzero(dup.to_numpy()):
-        c.fail(a.at[i, "_id"], f"{a.at[i, '_id']}: repeats another selection of {a.at[i, 'species_code']}")
-    sel = a.duplicated(["recording", "selection"], keep="first")
-    for i in np.flatnonzero(sel.to_numpy()):
-        c.fail(a.at[i, "_id"], f"{a.at[i, '_id']}: Selection number used twice in the recording")
+    same_box = a.duplicated(["recording", "begin_time_s", "end_time_s", "low_freq_hz", "high_freq_hz", "species_code"])
+    _fail_rows(c, a, same_box, lambda i: f"repeats another selection of {a.at[i, 'species_code']}")
+    same_number = a.duplicated(["recording", "selection"])
+    _fail_rows(c, a, same_number, lambda i: "Selection number used twice in the recording")
     return c
 
 
 def _decode(path: Path):
     """(sample_rate, channels, frames) after reading the whole file, or an error message."""
+    if not path.is_file():
+        return "file missing"
     try:
         with sf.SoundFile(path) as f:
-            n = 0
-            for block in f.blocks(blocksize=1 << 18, dtype="int16", always_2d=True):
-                n += len(block)
+            n = sum(len(block) for block in f.blocks(blocksize=1 << 18, dtype="int16", always_2d=True))
             if n != f.frames:
                 return f"decoded {n} frames, header says {f.frames}"
             return f.samplerate, f.channels, n
-    except Exception as e:  # noqa: BLE001 - any decoder failure is a finding
+    except Exception as e:  # any decoder failure is a finding, not a crash
         return f"cannot decode: {e}"
 
 
-def check_audio(pkg: Package, opt: Options, progress=None) -> Check:
-    c = Check("audio", "Audio integrity", "decodes in full; sample rate, channels, and duration "
-              f"(± {opt.duration_tol:g} s) match `recordings.csv`", "recordings")
+def check_audio(pkg: Package, opt: Options) -> Check:
+    c = Check(
+        "audio",
+        "Audio integrity",
+        f"decodes in full; sample rate, channels, and duration (± {opt.duration_tol:g} s) match `recordings.csv`",
+        "recordings",
+    )
     if not opt.audio:
         c.skipped = "audio not decoded (--skip-audio)"
         return c
     rec = pkg.recordings
     paths = [pkg.audio_path(s, r) for s, r in zip(rec["station"], rec["recording"])]
     with ThreadPoolExecutor(max_workers=opt.workers) as ex:
-        results = ex.map(lambda p: _decode(p) if p.is_file() else "file missing", paths)
-        for n, (row, res) in enumerate(zip(rec.itertuples(index=False), results), 1):
+        for n, (row, res) in enumerate(zip(rec.itertuples(index=False), ex.map(_decode, paths)), 1):
             c.checked += 1
             r = row.recording
             if isinstance(res, str):
@@ -221,155 +254,177 @@ def check_audio(pkg: Package, opt: Options, progress=None) -> Check:
                     c.fail(r, f"{r}: {ch} channels, table says {row.channels}")
                 if abs(frames / sr - float(row.duration_s)) > opt.duration_tol:
                     c.fail(r, f"{r}: lasts {frames / sr:.6f} s, table says {float(row.duration_s):.6f} s")
-            if progress and (n % 200 == 0 or n == len(paths)):
-                progress("audio", n, len(paths))
+            if opt.progress and (n % 200 == 0 or n == len(paths)):
+                opt.progress("audio", n, len(paths))
     return c
 
 
-def _codes(s: pd.Series) -> set[str]:
-    return {x for x in s if x}
-
-
 def check_derived(pkg: Package, opt: Options) -> Check:
-    c = Check("derived", "Derived columns", "`n_annotations`, `species_present`, `period_start`, `period_end`, "
-              "`n_recordings` recomputed from `annotations.csv`", "rows")
+    c = Check(
+        "derived",
+        "Derived columns",
+        "`n_annotations`, `species_present`, `period_start`, `period_end`, `n_recordings` "
+        "recomputed from `annotations.csv`",
+        "rows",
+    )
     a, rec, sites = pkg.annotations, pkg.recordings, pkg.sites
-    by_rec = a.groupby("recording")
-    n_ann = by_rec.size()
-    present = {r: set(s) for r, s in by_rec["species_code"]}
+    n_ann = a.groupby("recording").size()
+    present = {r: set(s) for r, s in a.groupby("recording")["species_code"]}
     for row in rec.itertuples(index=False):
         c.checked += 1
-        r = row.recording
-        k = f"recordings:{r}"
-        if "n_annotations" in rec and int(row.n_annotations) != int(n_ann.get(r, 0)):
-            c.fail(k, f"recordings.csv {r}: n_annotations {row.n_annotations}, recomputed {int(n_ann.get(r, 0))}")
+        r, k = row.recording, f"recordings:{row.recording}"
+        n = int(n_ann.get(r, 0))
+        if "n_annotations" in rec and int(row.n_annotations) != n:
+            c.fail(k, f"recordings.csv {r}: n_annotations {row.n_annotations}, recomputed {n}")
         if "species_present" in rec:
-            pub = set(filter(None, str(row.species_present).split("|")))
-            if pub != present.get(r, set()):
-                diff = sorted(pub ^ present.get(r, set()))[:6]
-                c.fail(k, f"recordings.csv {r}: species_present differs from annotations ({', '.join(diff)})")
-    ra = rec.merge(a.groupby("recording").size().rename("_n"), left_on="recording", right_index=True, how="left")
-    g = ra.groupby(["station", "site"])
-    expect = pd.DataFrame({
-        "period_start": g["recording_date"].min(), "period_end": g["recording_date"].max(),
-        "n_recordings": g.size(), "n_annotations": g["_n"].sum().astype(int),
-        "total_duration_h": g["duration_s"].sum() / 3600,
-    })
+            published = set(filter(None, str(row.species_present).split("|")))
+            diff = sorted(published ^ present.get(r, set()))
+            if diff:
+                c.fail(k, f"recordings.csv {r}: species_present differs from annotations ({', '.join(diff[:6])})")
+
+    per_point = rec.assign(_n=rec["recording"].map(n_ann).fillna(0)).groupby(["station", "site"])
+    expect = pd.DataFrame(
+        {
+            "period_start": per_point["recording_date"].min(),
+            "period_end": per_point["recording_date"].max(),
+            "n_recordings": per_point.size(),
+            "n_annotations": per_point["_n"].sum().astype(int),
+            "total_duration_h": per_point["duration_s"].sum() / 3600,
+        }
+    )
     for row in sites.itertuples(index=False):
         c.checked += 1
-        key = (row.station, row.site)
-        k = f"sites:{row.station}/{row.site}"
-        if key not in expect.index:
-            c.fail(k, f"sites.csv {row.station}/{row.site}: no recording at this point")
+        point, k = f"{row.station}/{row.site}", f"sites:{row.station}/{row.site}"
+        if (row.station, row.site) not in expect.index:
+            c.fail(k, f"sites.csv {point}: no recording at this point")
             continue
-        e = expect.loc[key]
+        e = expect.loc[(row.station, row.site)]
         for col in ("period_start", "period_end", "n_recordings", "n_annotations"):
             if col in sites and str(getattr(row, col)) != str(e[col]):
-                c.fail(k, f"sites.csv {row.station}/{row.site}: {col} {getattr(row, col)}, recomputed {e[col]}")
+                c.fail(k, f"sites.csv {point}: {col} {getattr(row, col)}, recomputed {e[col]}")
         if "total_duration_h" in sites and abs(float(row.total_duration_h) - e["total_duration_h"]) > opt.hours_tol:
-            c.fail(k, f"sites.csv {row.station}/{row.site}: total_duration_h {row.total_duration_h}, "
-                      f"recomputed {e['total_duration_h']:.4f}")
-    points = set(zip(rec["station"], rec["site"])) - set(zip(sites["station"], sites["site"]))
-    for st, si in sorted(points):
+            c.fail(
+                k, f"sites.csv {point}: total_duration_h {row.total_duration_h}, recomputed {e['total_duration_h']:.4f}"
+            )
+    for st, si in sorted(set(zip(rec["station"], rec["site"])) - set(zip(sites["station"], sites["site"]))):
         c.fail(f"sites:{st}/{si}", f"recordings at {st}/{si}, which has no row in sites.csv")
+
     if pkg.species is not None:
         _check_species_table(pkg, c)
     return c
 
 
-def _pick(df: pd.DataFrame, *names):
+def _first_column(df: pd.DataFrame, *names: str) -> str | None:
     return next((n for n in names if n in df.columns), None)
 
 
 def _check_species_table(pkg: Package, c: Check) -> None:
+    """Counts in species.csv, clips included, against annotations.csv (part of Derived columns)."""
     sp = pkg.species
-    key = _pick(sp, "species_code", "code")
+    key = _first_column(sp, "species_code", "code")
     if key is None:
         c.fail("species:", "species.csv has no species_code column")
         return
-    ident = pkg.annotations[pkg.annotations["kind"].isin(IDENTIFIED_KINDS)]
-    g = ident.groupby("species_code")
-    expect = pd.DataFrame({"annotations": g.size(), "recordings": g["recording"].nunique(),
-                           "stations": g["station"].nunique()})
-    res = build_clips(pkg, ClipSpec(), kinds=IDENTIFIED_KINDS)
-    expect["clips"] = res.classes.set_index("species_code")["clips"]
-    cols = {"annotations": _pick(sp, "annotations", "n_annotations"),
-            "recordings": _pick(sp, "recordings", "n_recordings"),
-            "stations": _pick(sp, "stations", "n_stations"),
-            "clips": _pick(sp, "clips", "n_clips", "clips_3s", "3-s clips")}
+    ident = pkg.annotations[pkg.annotations["kind"].isin(IDENTIFIED_KINDS)].groupby("species_code")
+    expect = pd.DataFrame(
+        {
+            "annotations": ident.size(),
+            "recordings": ident["recording"].nunique(),
+            "stations": ident["station"].nunique(),
+        }
+    )
+    clips = build_clips(pkg, ClipSpec(), kinds=IDENTIFIED_KINDS).classes.set_index("species_code")["clips"]
+    expect["clips"] = clips
+    columns = {
+        "annotations": _first_column(sp, "annotations", "n_annotations"),
+        "recordings": _first_column(sp, "recordings", "n_recordings"),
+        "stations": _first_column(sp, "stations", "n_stations"),
+        "clips": _first_column(sp, "clips", "n_clips", "clips_3s", "3-s clips"),
+    }
     for row in sp.to_dict("records"):
         c.checked += 1
         code = row[key]
-        k = f"species:{code}"
         if code not in expect.index:
-            c.fail(k, f"species.csv {code}: no identified annotation with this code")
+            c.fail(f"species:{code}", f"species.csv {code}: no identified annotation with this code")
             continue
-        for what, col in cols.items():
+        for what, col in columns.items():
             if col and int(row[col]) != int(expect.at[code, what]):
-                c.fail(k, f"species.csv {code}: {col} {row[col]}, recomputed {int(expect.at[code, what])}")
+                c.fail(
+                    f"species:{code}", f"species.csv {code}: {col} {row[col]}, recomputed {int(expect.at[code, what])}"
+                )
     for code in sorted(set(expect.index) - set(sp[key])):
         c.fail(f"species:{code}", f"species.csv lacks {code}, which has identified annotations")
 
 
-def _read_raven(path: Path) -> pd.DataFrame:
-    return pd.read_csv(path, sep="\t", dtype=str, keep_default_na=False, encoding="utf-8")
+def _compare_raven(c: Check, k: str, t: pd.DataFrame, a: pd.DataFrame, recording: str, opt: Options) -> bool:
+    """Compare one Raven table with its rows of annotations.csv; True when its Label differs."""
+    selection = pd.to_numeric(t["Selection"], errors="coerce")
+    if selection.isna().any() or selection.duplicated().any():
+        c.fail(k, f"{k}: Selection numbers missing, not numeric or repeated")
+        return False
+    in_table, in_csv = set(selection.astype(int)), set(a["selection"].astype(int))
+    if in_table != in_csv:
+        c.fail(
+            k,
+            f"{k}: {len(in_table - in_csv)} selections only in the table, "
+            f"{len(in_csv - in_table)} only in annotations.csv",
+        )
+        return False
+    m = t.set_index(selection.astype(int)).join(a.set_index(a["selection"].astype(int)), how="inner")
+    for raven_col, csv_col, tol in RAVEN_BOUNDS:
+        v = pd.to_numeric(m[raven_col], errors="coerce")
+        bad = v.isna() | (v - m[csv_col]).abs().gt(getattr(opt, tol))
+        if bad.any():
+            c.fail(
+                k, f"{k}: {raven_col} differs from {csv_col} in {int(bad.sum())} selections (e.g. {int(bad.idxmax())})"
+            )
+    if "Begin File" in m and m["Begin File"].ne(recording).any():
+        c.fail(k, f"{k}: Begin File is not {recording}")
+    if not opt.raven_labels:
+        return False
+    if "Label" not in m:
+        c.fail(k, f"{k}: no Label column")
+        return False
+    differ = m["Label"].ne(m["species_code"])
+    if differ.any():
+        first = m[differ].iloc[0]
+        c.fail(
+            k,
+            f"{k}: Label {first['Label']!r} is not species_code {first['species_code']!r} "
+            f"({int(differ.sum())} selections)",
+        )
+    return bool(differ.any())
 
 
 def check_raven(pkg: Package, opt: Options) -> Check:
     c = Check("raven", "Raven tables", "same rows and `Selection` numbers as `annotations.csv`", "tables")
-    by_rec = {r: g for r, g in pkg.annotations.groupby("recording")}
+    by_recording = dict(tuple(pkg.annotations.groupby("recording")))
+    no_rows = pkg.annotations.iloc[0:0]
     labels_differ = 0
     for row in pkg.recordings.itertuples(index=False):
-        p = pkg.raven_path(row.station, row.label_file) if row.label_file else None
-        if p is None or not p.is_file():
+        if not row.label_file or not pkg.raven_path(row.station, row.label_file).is_file():
             continue  # reported by File pairing
         c.checked += 1
         k = row.label_file
         try:
-            t = _read_raven(p)
-        except Exception as e:  # noqa: BLE001
+            t = pd.read_csv(pkg.raven_path(row.station, k), sep="\t", dtype=str, keep_default_na=False)
+        except Exception as e:  # an unreadable table is a finding, not a crash
             c.fail(k, f"{k}: cannot read ({e})")
             continue
-        miss = [col for col in RAVEN_COLS if col not in t.columns]
-        if miss:
-            c.fail(k, f"{k}: missing columns {miss}")
+        missing = [col for col in RAVEN_COLUMNS if col not in t.columns]
+        if missing:
+            c.fail(k, f"{k}: missing columns {missing}")
             continue
-        a = by_rec.get(row.recording, pkg.annotations.iloc[0:0])
-        t = t.assign(Selection=pd.to_numeric(t["Selection"], errors="coerce"))
-        if t["Selection"].isna().any() or t["Selection"].duplicated().any():
-            c.fail(k, f"{k}: Selection numbers missing, not numeric or repeated")
-            continue
-        ts, as_ = set(t["Selection"].astype(int)), set(a["selection"].astype(int))
-        if ts != as_:
-            c.fail(k, f"{k}: {len(ts - as_)} selections only in the table, {len(as_ - ts)} only in annotations.csv")
-            continue
-        m = t.set_index(t["Selection"].astype(int)).join(a.set_index(a["selection"].astype(int)), how="inner")
-        for rc, ac, tol in (("Begin Time (s)", "begin_time_s", opt.raven_time_tol),
-                            ("End Time (s)", "end_time_s", opt.raven_time_tol),
-                            ("Low Freq (Hz)", "low_freq_hz", opt.raven_freq_tol),
-                            ("High Freq (Hz)", "high_freq_hz", opt.raven_freq_tol)):
-            bad = (pd.to_numeric(m[rc], errors="coerce") - m[ac]).abs().gt(tol) | pd.to_numeric(m[rc], errors="coerce").isna()
-            if bad.any():
-                c.fail(k, f"{k}: {rc} differs from {ac} in {int(bad.sum())} selections (e.g. {int(bad.idxmax())})")
-        if "Begin File" in m and m["Begin File"].ne(row.recording).any():
-            c.fail(k, f"{k}: Begin File is not {row.recording}")
-        if opt.raven_labels:
-            if "Label" not in m:
-                c.fail(k, f"{k}: no Label column")
-            elif m["Label"].ne(m["species_code"]).any():
-                labels_differ += 1
-                bad = m[m["Label"].ne(m["species_code"])].iloc[0]
-                c.fail(k, f"{k}: Label {bad['Label']!r} is not species_code {bad['species_code']!r} "
-                          f"({int(m['Label'].ne(m['species_code']).sum())} selections)")
-    c.note = f"times ± {opt.raven_time_tol:g} s, frequencies ± {opt.raven_freq_tol:g} Hz" + (
-        f"; {labels_differ} tables with a Label other than species_code" if labels_differ else "")
+        labels_differ += _compare_raven(c, k, t, by_recording.get(row.recording, no_rows), row.recording, opt)
+    c.note = f"times ± {opt.raven_time_tol:g} s, frequencies ± {opt.raven_freq_tol:g} Hz"
+    if labels_differ:
+        c.note += f"; {labels_differ} tables with a Label other than species_code"
     return c
 
 
 def check_dates(pkg: Package, opt: Options) -> Check:
     c = Check("dates", "Dates and times", "`recording_date` and `recording_time` match the file stem", "recordings")
-    rec = pkg.recordings
-    for row in rec.itertuples(index=False):
+    for row in pkg.recordings.itertuples(index=False):
         c.checked += 1
         r = row.recording
         m = STEM_RE.match(stem(r))
@@ -377,26 +432,30 @@ def check_dates(pkg: Package, opt: Options) -> Check:
             c.fail(r, f"{r}: stem is not STATION_SITE_YYYYMMDD_HHMMSS")
             continue
         d, t = m["date"], m["time"]
-        want = {"station": m["station"], "site": m["site"],
-                "recording_date": f"{d[:4]}-{d[4:6]}-{d[6:]}", "recording_time": f"{t[:2]}:{t[2:4]}:{t[4:]}"}
-        for col, v in want.items():
+        expected = {
+            "station": m["station"],
+            "site": m["site"],
+            "recording_date": f"{d[:4]}-{d[4:6]}-{d[6:]}",
+            "recording_time": f"{t[:2]}:{t[2:4]}:{t[4:]}",
+        }
+        for col, v in expected.items():
             if str(getattr(row, col)) != v:
                 c.fail(r, f"{r}: {col} {getattr(row, col)}, stem says {v}")
-    ri = _rec_index(pkg)
+    rec = _recordings_by_name(pkg)
     a = pkg.annotations
     for col in ("station", "site", "recording_date", "recording_time"):
-        if col not in a:
-            continue
-        bad = a[a[col].ne(a["recording"].map(ri[col]).fillna(""))]
-        for r in sorted(set(bad["recording"]) & set(ri.index)):
-            c.fail(r, f"{r}: annotations.csv {col} differs from recordings.csv")
+        if col in a:
+            differs = a[a[col].ne(a["recording"].map(rec[col]).fillna(""))]
+            for r in sorted(set(differs["recording"]) & set(rec.index)):
+                c.fail(r, f"{r}: annotations.csv {col} differs from recordings.csv")
     return c
 
 
 def check_codes(pkg: Package, opt: Options) -> Check:
     c = Check("codes", "Codes", "`species_code` and `scientific_name` map one to one", "codes")
     a = pkg.annotations
-    ident = a[a["kind"].isin(IDENTIFIED_KINDS)]
+    is_ident = a["kind"].isin(IDENTIFIED_KINDS)
+    ident = a[is_ident]
     c.checked = int(a["species_code"].nunique())
     for code, s in ident.groupby("species_code")["scientific_name"]:
         names = sorted(set(s))
@@ -404,30 +463,34 @@ def check_codes(pkg: Package, opt: Options) -> Check:
             c.fail(code, f"{code}: names {names}")
     for name, s in ident.groupby("scientific_name")["species_code"]:
         codes = sorted(set(s))
-        if len(codes) != 1:
+        if len(codes) > 1:
             for code in codes:
                 c.fail(code, f"{name!r}: codes {codes}")
-    shared = set(ident["species_code"]) & set(a.loc[~a["kind"].isin(IDENTIFIED_KINDS), "species_code"])
-    for code in sorted(shared):
+    for code in sorted(set(ident["species_code"]) & set(a.loc[~is_ident, "species_code"])):
         c.fail(code, f"{code}: used both for identified and for other kinds")
     unid = a[a["kind"].eq("unidentified")]
     for code in sorted(set(unid.loc[unid["scientific_name"].ne(""), "species_code"])):
         c.fail(code, f"{code}: unidentified but carries a scientific name")
-    if pkg.species is not None and "species_code" in pkg.species and "scientific_name" in pkg.species:
-        pub = set(zip(pkg.species["species_code"], pkg.species["scientific_name"]))
-        ann = set(zip(ident["species_code"], ident["scientific_name"]))
-        for code, name in sorted(pub ^ ann):
+    sp = pkg.species
+    if sp is not None and {"species_code", "scientific_name"} <= set(sp.columns):
+        published = set(zip(sp["species_code"], sp["scientific_name"]))
+        annotated = set(zip(ident["species_code"], ident["scientific_name"]))
+        for code, name in sorted(published ^ annotated):
             c.fail(code, f"{code} / {name}: pair in only one of species.csv and annotations.csv")
     return c
 
 
 def check_voice(pkg: Package, opt: Options) -> Check:
-    c = Check("voice", "Voice and music", "no published recording labeled with human voice or music "
-              "in the curation records", "recordings")
+    c = Check(
+        "voice",
+        "Voice and music",
+        "no published recording labeled with human voice or music in the curation records",
+        "recordings",
+    )
     a = pkg.annotations
     c.checked = len(pkg.recordings)
-    bad = a[a["species_code"].str.lower().isin(opt.voice_codes) | a["kind"].isin(VOICE_KINDS)]
-    for r, g in bad.groupby("recording"):
+    voice = a[a["species_code"].str.lower().isin(opt.voice_codes) | a["kind"].isin(VOICE_KINDS)]
+    for r, g in voice.groupby("recording"):
         c.fail(r, f"{r}: {len(g)} voice or music annotations ({', '.join(sorted(set(g['species_code'])))})")
     if opt.curation_flags is None:
         c.note = "package labels only; pass --curation-flags to check against the curation records"
@@ -438,10 +501,15 @@ def check_voice(pkg: Package, opt: Options) -> Check:
     return c
 
 
-# ------------------------------------------------------------------------------------------- extras
 def check_schema(pkg: Package, opt: Options) -> Check:
-    c = Check("schema", "Schema", "tables have the columns of `datapackage.json`, in order; `kind` in "
-              "species/domestic/unidentified; identified taxa carry name, class, order, family", "rows", extra=True)
+    c = Check(
+        "schema",
+        "Schema",
+        "tables have the columns of `datapackage.json`, in order; `kind` in species/domestic/unidentified; "
+        "identified taxa carry name, class, order, family",
+        "rows",
+        extra=True,
+    )
     tables = {"annotations": pkg.annotations, "recordings": pkg.recordings, "sites": pkg.sites}
     if pkg.species is not None:
         tables["species"] = pkg.species
@@ -450,9 +518,12 @@ def check_schema(pkg: Package, opt: Options) -> Check:
         if fields is None:
             c.fail(f"schema:{name}", f"tables/{name}.csv has no schema in datapackage.json")
         elif list(df.columns) != fields:
-            extra, lack = sorted(set(df.columns) - set(fields)), sorted(set(fields) - set(df.columns))
-            c.fail(f"schema:{name}", f"tables/{name}.csv columns differ from the schema "
-                                     f"(extra {extra}, missing {lack}, or another order)")
+            extra, missing = sorted(set(df.columns) - set(fields)), sorted(set(fields) - set(df.columns))
+            c.fail(
+                f"schema:{name}",
+                f"tables/{name}.csv columns differ from the schema "
+                f"(extra {extra}, missing {missing}, or another order)",
+            )
     a = pkg.annotations
     c.checked = len(a)
     for kind, n in a.loc[~a["kind"].isin(RELEASE_KINDS), "kind"].value_counts().items():
@@ -460,9 +531,8 @@ def check_schema(pkg: Package, opt: Options) -> Check:
     ident = a[a["kind"].isin(IDENTIFIED_KINDS)]
     for col in ("scientific_name", "class", "order", "family"):
         if col in ident:
-            empty = ident[ident[col].eq("")]
-            for code in sorted(set(empty["species_code"])):
-                c.fail(f"taxon:{code}", f"{code}: {col} empty ({int((empty['species_code'] == code).sum())} annotations)")
+            for code, n in ident.loc[ident[col].eq(""), "species_code"].value_counts().sort_index().items():
+                c.fail(f"taxon:{code}", f"{code}: {col} empty ({n} annotations)")
     for col in ("station", "site", "recording", "species_code", "kind"):
         if col in a and a[col].eq("").any():
             c.fail(f"empty:{col}", f"annotations.csv: {int(a[col].eq('').sum())} rows with empty {col}")
@@ -470,8 +540,9 @@ def check_schema(pkg: Package, opt: Options) -> Check:
 
 
 def check_marks(pkg: Package, opt: Options) -> Check:
-    c = Check("marks", "Review marks", "`exhaustive` and `reviewed` are true in every recording", "recordings",
-              extra=True)
+    c = Check(
+        "marks", "Review marks", "`exhaustive` and `reviewed` are true in every recording", "recordings", extra=True
+    )
     rec = pkg.recordings
     c.checked = len(rec)
     for col in ("exhaustive", "reviewed"):
@@ -483,68 +554,81 @@ def check_marks(pkg: Package, opt: Options) -> Check:
     return c
 
 
-def check_checksums(pkg: Package, opt: Options, progress=None) -> Check:
-    c = Check("checksums", "Checksums", "every file matches `checksums.sha256`, and every file is listed",
-              "files", extra=True)
+def _digest(path: Path) -> str | None:
+    return sha256_file(path) if path.is_file() else None
+
+
+def check_checksums(pkg: Package, opt: Options) -> Check:
+    c = Check(
+        "checksums",
+        "Checksums",
+        "every file matches `checksums.sha256`, and every file is listed",
+        "files",
+        extra=True,
+    )
     if not opt.checksums:
         c.skipped = "not run (--checksums)"
         return c
-    f = pkg.root / "checksums.sha256"
-    if not f.is_file():
+    sums = pkg.root / "checksums.sha256"
+    if not sums.is_file():
         c.fail("checksums.sha256", "checksums.sha256 is missing")
         return c
     listed = {}
-    for line in f.read_text(encoding="utf-8").splitlines():
+    for line in sums.read_text(encoding="utf-8").splitlines():
         if line.strip():
-            h, name = line.split(None, 1)
-            listed[name.strip().lstrip("*").replace("\\", "/")] = h.lower()
-
-    def digest(rel):
-        p = pkg.root / rel
-        if not p.is_file():
-            return None
-        h = hashlib.sha256()
-        with open(p, "rb") as fh:
-            for block in iter(lambda: fh.read(1 << 20), b""):
-                h.update(block)
-        return h.hexdigest()
-
+            digest, name = line.split(None, 1)
+            listed[name.strip().lstrip("*").replace("\\", "/")] = digest.lower()
     names = sorted(listed)
     with ThreadPoolExecutor(max_workers=opt.workers) as ex:
-        for n, (rel, h) in enumerate(zip(names, ex.map(digest, names)), 1):
+        for n, (rel, digest) in enumerate(zip(names, ex.map(lambda rel: _digest(pkg.root / rel), names)), 1):
             c.checked += 1
-            if h is None:
+            if digest is None:
                 c.fail(rel, f"{rel}: listed, not found")
-            elif h != listed[rel]:
+            elif digest != listed[rel]:
                 c.fail(rel, f"{rel}: checksum differs")
-            if progress and (n % 500 == 0 or n == len(names)):
-                progress("checksums", n, len(names))
+            if opt.progress and (n % 500 == 0 or n == len(names)):
+                opt.progress("checksums", n, len(names))
     on_disk = {p.relative_to(pkg.root).as_posix() for p in pkg.root.rglob("*") if p.is_file()}
     for rel in sorted(on_disk - set(listed) - {"checksums.sha256"}):
         c.fail(rel, f"{rel}: not listed in checksums.sha256")
     return c
 
 
-TABLE3 = (check_pairing, check_time, check_freq, check_degenerate, check_duplicates, check_audio,
-          check_derived, check_raven, check_dates, check_codes, check_voice)
+TABLE3 = (
+    check_pairing,
+    check_time,
+    check_freq,
+    check_degenerate,
+    check_duplicates,
+    check_audio,
+    check_derived,
+    check_raven,
+    check_dates,
+    check_codes,
+    check_voice,
+)
 EXTRAS = (check_schema, check_marks, check_checksums)
+KEYS = [fn.__name__.removeprefix("check_") for fn in TABLE3 + EXTRAS]
 
 
-def run_checks(pkg: Package, opt: Options = Options(), only=None, progress=None) -> list[Check]:
-    out = []
-    for fn in TABLE3 + EXTRAS:
-        key = fn.__name__.removeprefix("check_")
+def run_checks(
+    pkg: Package, opt: Options | None = None, only=None, on_check: Callable[[str], None] | None = None
+) -> list[Check]:
+    """Run the checks (all, or those named in *only*); a check that cannot run is reported as failed."""
+    opt = opt or Options()
+    results = []
+    for key, fn in zip(KEYS, TABLE3 + EXTRAS):
         if only and key not in only:
             continue
-        if progress:
-            progress(key, 0, 0)
+        if on_check:
+            on_check(key)
         try:
-            out.append(fn(pkg, opt, progress) if fn in (check_audio, check_checksums) else fn(pkg, opt))
-        except Exception as e:  # noqa: BLE001 - a check that cannot run is reported, not fatal
+            results.append(fn(pkg, opt))
+        except Exception as e:
             c = Check(key, key.capitalize(), "could not run", "records")
             c.fail("error", f"{type(e).__name__}: {e}")
-            out.append(c)
-    return out
+            results.append(c)
+    return results
 
 
 def read_flags(path: str | Path) -> set[str]:
@@ -552,4 +636,4 @@ def read_flags(path: str | Path) -> set[str]:
     p = Path(path)
     if p.suffix.lower() == ".csv":
         return set(read_table(p)["recording"])
-    return {ln.strip() for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()}
+    return {line.strip() for line in p.read_text(encoding="utf-8").splitlines() if line.strip()}

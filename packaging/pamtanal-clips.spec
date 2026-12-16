@@ -1,6 +1,10 @@
-# PyInstaller recipe for the standalone Windows executable: one file, no console window.
-# Build with packaging\build_exe.ps1 (it also writes the version resource).
+# PyInstaller recipe for the standalone pamtanal-clips. Build with packaging/build.py, on the
+# system you build for (PyInstaller cannot cross-compile):
+#   Windows  one .exe, no console window (the program attaches to the calling console itself)
+#   macOS    "PAMtanal clips.app" (a folder bundle: one-file apps are deprecated on macOS)
+#   Linux    one binary with a console: the window without arguments, the command line with them
 import re
+import sys
 from pathlib import Path
 
 HERE = Path(SPECPATH)
@@ -15,14 +19,28 @@ a = Analysis(
     noarchive=False,
 )
 pyz = PYZ(a.pure)
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name=f"pamtanal-clips-{VERSION}",
-    console=False,
-    upx=False,
-    version=str(HERE / "build" / "version_info.txt"),
-)
+
+if sys.platform == "darwin":
+    exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="pamtanal-clips", console=False,
+              argv_emulation=False, upx=False)
+    coll = COLLECT(exe, a.binaries, a.datas, name="pamtanal-clips", upx=False)
+    app = BUNDLE(
+        coll,
+        name="PAMtanal clips.app",
+        bundle_identifier="org.pamtanal.clips",
+        version=VERSION,
+        info_plist={"CFBundleShortVersionString": VERSION, "NSHighResolutionCapable": True,
+                    "LSMinimumSystemVersion": "11.0"},
+    )
+else:
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        name="pamtanal-clips",
+        console=sys.platform != "win32",
+        upx=False,
+        version=str(HERE / "build" / "version_info.txt") if sys.platform == "win32" else None,
+    )

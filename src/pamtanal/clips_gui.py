@@ -3,8 +3,10 @@
 The work runs in a background thread; the window shows its log and progress, and Cancel stops
 it between clips (clips already written are kept, and a new run resumes from them).
 """
+
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import queue
@@ -17,13 +19,19 @@ from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
 from . import __version__
+from .audio import Cancelled
 from .clips import ClipSpec
 from .package import GROUPS, IDENTIFIED_KINDS, RELEASE_KINDS, PackageError
-from .runner import Cancelled, RunOptions, generate
+from .runner import RunOptions, generate
 
 TITLE = f"PAMtanal clips {__version__}"
-GROUP_LABELS = {"birds": "Birds", "anurans": "Anurans", "mammals": "Mammals", "reptiles": "Reptiles",
-                "domestic": "Domestic animals"}
+GROUP_LABELS = {
+    "birds": "Birds",
+    "anurans": "Anurans",
+    "mammals": "Mammals",
+    "reptiles": "Reptiles",
+    "domestic": "Domestic animals",
+}
 PAPER = ClipSpec()
 
 
@@ -56,11 +64,11 @@ class App:
         root.minsize(640, 560)
         self._vars()
         self._layout()
+        self.package.trace_add("write", lambda *_: self._update_package())
         self._update_package()
         root.protocol("WM_DELETE_WINDOW", self.close)
         root.after(100, self._poll)
 
-    # ------------------------------------------------------------------------------ state
     def _vars(self):
         self.package = tk.StringVar()
         self.out = tk.StringVar()
@@ -77,7 +85,6 @@ class App:
         self.overwrite = tk.BooleanVar(value=False)
         self.status = tk.StringVar(value="")
         self.package_info = tk.StringVar()
-        self.package.trace_add("write", lambda *_: self._update_package())
 
     def _layout(self):
         pad = {"padx": 8, "pady": 4}
@@ -99,15 +106,17 @@ class App:
 
         rule = ttk.LabelFrame(main, text="Clip rule", padding=8)
         rule.grid(row=1, column=0, sticky="ew", **pad)
-        for i, (label, var, hint) in enumerate((
+        for i, (label, var, hint) in enumerate(
+            (
                 ("Clip length (s)", self.length, ""),
                 ("Hop between clip starts (s)", self.hop, "empty = clip length (no overlap)"),
-                ("Minimum overlap for presence (s)", self.min_overlap, "0 = any overlap counts"))):
+                ("Minimum overlap for presence (s)", self.min_overlap, "0 = any overlap counts"),
+            )
+        ):
             ttk.Label(rule, text=label).grid(row=i, column=0, sticky="w")
             ttk.Entry(rule, textvariable=var, width=8).grid(row=i, column=1, sticky="w", padx=6, pady=2)
             ttk.Label(rule, text=hint, foreground="#555").grid(row=i, column=2, sticky="w")
-        ttk.Button(rule, text="Paper defaults", command=self._defaults).grid(row=0, column=3, rowspan=3,
-                                                                             padx=(16, 0))
+        ttk.Button(rule, text="Paper defaults", command=self._defaults).grid(row=0, column=3, rowspan=3, padx=(16, 0))
         rule.columnconfigure(2, weight=1)
 
         sel = ttk.LabelFrame(main, text="Labels", padding=8)
@@ -115,21 +124,23 @@ class App:
         ttk.Label(sel, text="Groups").grid(row=0, column=0, sticky="w", padx=(0, 4))
         for i, g in enumerate(GROUPS):
             ttk.Checkbutton(sel, text=GROUP_LABELS[g], variable=self.groups[g]).grid(
-                row=0, column=1 + i, sticky="w", padx=4)
-        ttk.Checkbutton(sel, text="Include unidentified birds and anurans (aves_unid, anura_unid)",
-                        variable=self.unidentified).grid(row=1, column=1, columnspan=5, sticky="w",
-                                                         padx=4, pady=(6, 0))
-        ttk.Checkbutton(sel, text="Only clips with at least one label (no negatives)",
-                        variable=self.positive_only).grid(row=2, column=1, columnspan=5, sticky="w",
-                                                          padx=4, pady=(2, 0))
+                row=0, column=1 + i, sticky="w", padx=4
+            )
+        ttk.Checkbutton(
+            sel, text="Include unidentified birds and anurans (aves_unid, anura_unid)", variable=self.unidentified
+        ).grid(row=1, column=1, columnspan=5, sticky="w", padx=4, pady=(6, 0))
+        ttk.Checkbutton(
+            sel, text="Only clips with at least one label (no negatives)", variable=self.positive_only
+        ).grid(row=2, column=1, columnspan=5, sticky="w", padx=4, pady=(2, 0))
 
         aud = ttk.LabelFrame(main, text="Audio", padding=8)
         aud.grid(row=3, column=0, sticky="ew", **pad)
         ttk.Checkbutton(aud, text="Write the audio clips", variable=self.audio).grid(row=0, column=0, sticky="w")
         ttk.Radiobutton(aud, text="FLAC", value="flac", variable=self.fmt).grid(row=0, column=1, padx=(16, 4))
         ttk.Radiobutton(aud, text="WAV", value="wav", variable=self.fmt).grid(row=0, column=2, padx=4)
-        ttk.Checkbutton(aud, text="Overwrite clips already in the output folder",
-                        variable=self.overwrite).grid(row=0, column=3, sticky="w", padx=(16, 0))
+        ttk.Checkbutton(aud, text="Overwrite clips already in the output folder", variable=self.overwrite).grid(
+            row=0, column=3, sticky="w", padx=(16, 0)
+        )
 
         run = ttk.Frame(main)
         run.grid(row=4, column=0, sticky="ew", **pad)
@@ -147,15 +158,20 @@ class App:
         self.log_box = ScrolledText(main, height=10, state="disabled", font=("Consolas", 9))
         self.log_box.grid(row=6, column=0, sticky="nsew", **pad)
         main.rowconfigure(6, weight=1)
-        note = ttk.Label(main, foreground="#555", wraplength=600, text=(  # wrapped from the start, or it
-            # asks for one long line and the window opens very wide
-            "Paper defaults: consecutive 3-s clips from 0 s, durations rounded to 0.1 s, a species present when "
-            "any of its annotations overlaps the clip. Output: clips.csv (one row per clip, one column per species "
-            "code), classes.csv, unplaced.csv, settings.json and audio/<station>/."))
+        note = ttk.Label(
+            main,
+            foreground="#555",
+            wraplength=600,
+            text=(  # wrapped from the start, or it
+                # asks for one long line and the window opens very wide
+                "Paper defaults: consecutive 3-s clips from 0 s, durations rounded to 0.1 s, a species present when "
+                "any of its annotations overlaps the clip. Output: clips.csv (one row per clip, one column per species "
+                "code), classes.csv, unplaced.csv, settings.json and audio/<station>/."
+            ),
+        )
         note.grid(row=7, column=0, sticky="w", **pad)
         main.bind("<Configure>", lambda e: note.configure(wraplength=max(200, e.width - 40)))
 
-    # ------------------------------------------------------------------------------ actions
     def _pick_package(self):
         d = filedialog.askdirectory(title="PAMtanal package folder (with datapackage.json)")
         if d:
@@ -169,8 +185,7 @@ class App:
     def _update_package(self):
         ok, text = describe_package(self.package.get().strip())
         self.package_info.set(text)
-        if hasattr(self, "info_label"):  # the trace can fire before the layout exists
-            self.info_label.configure(foreground="#555" if ok else "#b00020")
+        self.info_label.configure(foreground="#555" if ok else "#b00020")
         if ok and not self.out.get().strip():
             p = Path(self.package.get().strip())
             self.out.set(str(p.parent / f"{p.name}-clips"))
@@ -182,6 +197,7 @@ class App:
 
     def options(self) -> RunOptions:
         """The run options from the form; ValueError with a readable message when a field is wrong."""
+
         def num(var, name, empty_ok=False):
             v = var.get().strip().replace(",", ".")  # accept a decimal comma
             if not v:
@@ -192,14 +208,25 @@ class App:
                 return float(v)
             except ValueError:
                 raise ValueError(f"{name}: {var.get()!r} is not a number.") from None
-        spec = ClipSpec(length=num(self.length, "Clip length"), hop=num(self.hop, "Hop", empty_ok=True),
-                        min_overlap=num(self.min_overlap, "Minimum overlap", empty_ok=True) or 0.0)
+
+        spec = ClipSpec(
+            length=num(self.length, "Clip length"),
+            hop=num(self.hop, "Hop", empty_ok=True),
+            min_overlap=num(self.min_overlap, "Minimum overlap", empty_ok=True) or 0.0,
+        )
         groups = tuple(g for g, v in self.groups.items() if v.get())
         kinds = RELEASE_KINDS if self.unidentified.get() else IDENTIFIED_KINDS
         if not groups:
             raise ValueError("Choose at least one group.")
-        return RunOptions(spec=spec, groups=groups, kinds=kinds, positive_only=self.positive_only.get(),
-                          audio=self.audio.get(), fmt=self.fmt.get(), overwrite=self.overwrite.get())
+        return RunOptions(
+            spec=spec,
+            groups=groups,
+            kinds=kinds,
+            positive_only=self.positive_only.get(),
+            audio=self.audio.get(),
+            fmt=self.fmt.get(),
+            overwrite=self.overwrite.get(),
+        )
 
     def start(self):
         if self.worker and self.worker.is_alive():
@@ -229,14 +256,20 @@ class App:
     def _work(self, pkg, out, opt):
         put = self.events.put
         try:
-            res = generate(pkg, out, opt, log=lambda m: put(("log", m)),
-                           progress=lambda n, t: put(("progress", (n, t))), cancel=self.cancel)
+            res = generate(
+                pkg,
+                out,
+                opt,
+                log=lambda m: put(("log", m)),
+                progress=lambda n, t: put(("progress", (n, t))),
+                cancel=self.cancel,
+            )
             put(("done", res))
         except Cancelled:
             put(("cancelled", None))
         except (PackageError, ValueError) as e:
             put(("error", str(e)))
-        except Exception as e:  # noqa: BLE001 - shown to the user, not swallowed
+        except Exception as e:  # shown to the user
             put(("error", f"{type(e).__name__}: {e}"))
 
     def request_cancel(self):
@@ -247,7 +280,7 @@ class App:
         out = self.out.get().strip()
         if out and Path(out).is_dir():
             if sys.platform == "win32":
-                os.startfile(out)  # noqa: S606
+                os.startfile(out)
             else:
                 subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", out])
 
@@ -259,7 +292,6 @@ class App:
             self.worker.join(timeout=10)
         self.root.destroy()
 
-    # ------------------------------------------------------------------------------ events
     def _poll(self):
         try:
             while True:
@@ -316,6 +348,7 @@ def _dpi_aware():
     if sys.platform == "win32":
         try:
             import ctypes
+
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
@@ -324,10 +357,9 @@ def _dpi_aware():
 def run():
     _dpi_aware()
     root = tk.Tk()
-    try:
-        ttk.Style(root).theme_use("vista" if sys.platform == "win32" else "clam")
-    except tk.TclError:
-        pass
+    theme = {"win32": "vista", "darwin": "aqua"}.get(sys.platform, "clam")  # native look where there is one
+    with contextlib.suppress(tk.TclError):
+        ttk.Style(root).theme_use(theme)
     App(root)
     root.mainloop()
 

@@ -1,8 +1,9 @@
+import pandas as pd
 import pytest
-
 from conftest import edit_table, write_checksums
+
 from pamtanal.package import load_package
-from pamtanal.validate import Options, run_checks
+from pamtanal.validate import Options, read_flags, run_checks
 
 R1 = "ST01_P01_20210919_193000"
 
@@ -31,25 +32,32 @@ def test_skips(package_dir):
     assert r["audio"].status == "skipped" and r["checksums"].status == "skipped"
 
 
+def _first_row_of_r1(df):
+    return (df.recording == f"{R1}.flac") & (df.selection == "1")
+
+
 def _set(row_filter, col, value):
     def fn(df):
         df.loc[row_filter(df), col] = value
         return df
+
     return fn
 
 
-@pytest.mark.parametrize("col,value,expect", [
-    ("end_time_s", "60.5", {"time", "derived", "raven"}),  # past the end (59.99 s)
-    ("begin_time_s", "-0.1", {"time", "raven"}),
-    ("high_freq_hz", "4500.0", {"freq", "raven"}),  # Nyquist is 4000 Hz
-    ("low_freq_hz", "3000.0", {"freq", "degenerate", "raven"}),  # zero bandwidth
-    ("recording_date", "2021-09-18", {"dates"}),
-    ("scientific_name", "Dendropsophus minutus", {"codes"}),
-    ("class", "", {"schema"}),
-])
+@pytest.mark.parametrize(
+    "col,value,expect",
+    [
+        ("end_time_s", "60.5", {"time", "derived", "raven"}),  # past the end (59.99 s)
+        ("begin_time_s", "-0.1", {"time", "raven"}),
+        ("high_freq_hz", "4500.0", {"freq", "raven"}),  # Nyquist is 4000 Hz
+        ("low_freq_hz", "3000.0", {"freq", "degenerate", "raven"}),  # zero bandwidth
+        ("recording_date", "2021-09-18", {"dates"}),
+        ("scientific_name", "Dendropsophus minutus", {"codes"}),
+        ("class", "", {"schema"}),
+    ],
+)
 def test_annotation_faults(package_dir, col, value, expect):
-    first = lambda df: (df.recording == f"{R1}.flac") & (df.selection == "1")  # noqa: E731
-    edit_table(package_dir, "annotations", _set(first, col, value))
+    edit_table(package_dir, "annotations", _set(_first_row_of_r1, col, value))
     got = failing(package_dir, checksums=False) - {"checksums"}
     # an end past 60 s also moves the clip counts in species.csv
     assert expect - {"derived"} <= got <= expect | {"derived"}
@@ -59,7 +67,8 @@ def test_duplicate_annotation(package_dir):
     def dup(df):
         extra = df.iloc[[0]].copy()
         extra["selection"] = "9"
-        return __import__("pandas").concat([df, extra])
+        return pd.concat([df, extra])
+
     edit_table(package_dir, "annotations", dup)
     got = failing(package_dir, checksums=False)
     assert {"duplicates", "derived", "raven"} <= got
@@ -100,12 +109,15 @@ def test_audio_duration_and_rate(package_dir):
 
 
 def test_voice_and_marks(package_dir, tmp_path):
-    edit_table(package_dir, "annotations",
-               _set(lambda df: (df.recording == f"{R1}.flac") & (df.selection == "2"), "species_code", "human"))
+    edit_table(
+        package_dir,
+        "annotations",
+        _set(lambda df: (df.recording == f"{R1}.flac") & (df.selection == "2"), "species_code", "human"),
+    )
     edit_table(package_dir, "recordings", _set(lambda df: df.site == "P03", "reviewed", "false"))
     flags = tmp_path / "flags.txt"
     flags.write_text("ST02_P03_20220101_000000.flac\n", encoding="utf-8")
-    from pamtanal.validate import read_flags
+
     r = results(package_dir, checksums=False, curation_flags=read_flags(flags))
     assert r["voice"].failed == 2  # R1 holds a 'human' box, R3 is flagged in the curation records
     assert r["marks"].failed == 1

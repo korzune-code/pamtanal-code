@@ -1,11 +1,20 @@
 [project]
-name = "pamtanal-code"
+name = "pamtanal"
 version = "0.1.0"
 description = "Technical-validation scripts and the 3-s clip tool (pamtanal-clips) for the PAMtanal dataset"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
+authors = [{ name = "The PAMtanal authors" }]
+keywords = ["bioacoustics", "passive acoustic monitoring", "Pantanal", "dataset", "sound event detection"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Bio-Informatics",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
 dependencies = [
     "numpy>=1.24",
     "pandas>=2.1",
@@ -32,3 +41,11 @@ packages = ["src/pamtanal"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["packaging/*.spec"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+ignore = ["B905"]  # zip over columns of one table
