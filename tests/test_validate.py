@@ -129,3 +129,28 @@ def test_checksums_detect_change(package_dir):
     assert results(package_dir)["checksums"].failed == 1
     write_checksums(package_dir)
     assert results(package_dir)["checksums"].failed == 0
+
+
+def test_recording_without_annotations_passes(tmp_path, monkeypatch):
+    """An exhaustively annotated recording with no bird or anuran is a negative and ships (2026-12-17)."""
+    import conftest
+
+    empty = ("ST02", "P03", "ST02_P03_20220102_000000", 6.0)
+    monkeypatch.setattr(conftest, "RECORDINGS", conftest.RECORDINGS + [empty])
+    root = conftest.build_package(tmp_path / "pkg")
+    rec = pd.read_csv(root / "tables" / "recordings.csv", dtype=str, keep_default_na=False)
+    row = rec[rec.recording == f"{empty[2]}.flac"].iloc[0]
+    assert row.n_annotations == "0" and row.species_present == ""
+    r = results(root)
+    assert {k: c.status for k, c in r.items() if c.status != "pass"} == {}
+    assert r["raven"].checked == 4 and r["audio"].checked == 4
+
+
+def test_second_recording_suffix_passes(tmp_path, monkeypatch):
+    """A second recording of the same second at the same point carries _2 (2026-12-17)."""
+    import conftest
+
+    second = ("ST01", "P01", "ST01_P01_20210919_193000_2", 6.0)
+    monkeypatch.setattr(conftest, "RECORDINGS", conftest.RECORDINGS + [second])
+    r = results(conftest.build_package(tmp_path / "pkg"))
+    assert r["dates"].status == "pass"

@@ -138,7 +138,7 @@ be read. `report/` receives `report.md` (summary table and failure examples), `r
 | Audio integrity | every file decodes in full; sample rate, channels and duration (± 0.001 s) match `recordings.csv` |
 | Derived columns | `n_annotations`, `species_present` (recordings), `period_start`, `period_end`, `n_recordings`, `n_annotations`, `total_duration_h` (sites) and the counts of `species.csv`, clips included, recomputed from `annotations.csv` |
 | Raven tables | same `Selection` numbers, bounds and `Label` (= `species_code`) as `annotations.csv` |
-| Dates and times | station, site, `recording_date` and `recording_time` match the stem `STATION_SITE_YYYYMMDD_HHMMSS` |
+| Dates and times | station, site, `recording_date` and `recording_time` match the stem `STATION_SITE_YYYYMMDD_HHMMSS`, with an optional `_N` for a second recording of the same second |
 | Codes | `species_code` and `scientific_name` map one to one; unidentified codes carry no name |
 | Voice and music | no voice or music label in the package; with `--curation-flags FILE`, no recording flagged in the curation records |
 | Schema (extra) | tables match `datapackage.json`; `kind` is a release kind; identified taxa carry name, class, order and family |

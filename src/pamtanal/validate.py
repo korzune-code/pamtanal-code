@@ -20,7 +20,9 @@ import soundfile as sf
 from .clips import ClipSpec, build_clips
 from .package import IDENTIFIED_KINDS, RELEASE_KINDS, Package, read_table, sha256_file, stem
 
-STEM_RE = re.compile(r"^(?P<station>[^_]+)_(?P<site>[^_]+)_(?P<date>\d{8})_(?P<time>\d{6})$")
+# An optional _N suffix tells apart a second recording that starts in the same
+# second at the same point (six in the 2026 release).
+STEM_RE = re.compile(r"^(?P<station>[^_]+)_(?P<site>[^_]+)_(?P<date>\d{8})_(?P<time>\d{6})(?:_\d+)?$")
 RAVEN_COLUMNS = ["Selection", "Begin Time (s)", "End Time (s)", "Low Freq (Hz)", "High Freq (Hz)"]
 RAVEN_BOUNDS = [
     ("Begin Time (s)", "begin_time_s", "raven_time_tol"),
@@ -139,8 +141,6 @@ def check_pairing(pkg: Package, opt: Options) -> Check:
     for st, r, lf in zip(rec["station"], rec["recording"], rec["label_file"]):
         listed_audio[st].add(r)
         listed_raven[st].add(lf)
-        if r not in annotated:
-            c.fail(r, f"{r}: no annotation (every published recording holds at least one)")
         if not pkg.audio_path(st, r).is_file():
             c.fail(r, f"{r}: audio file missing in stations/{st}/recordings/")
         if not lf:
@@ -429,7 +429,7 @@ def check_dates(pkg: Package, opt: Options) -> Check:
         r = row.recording
         m = STEM_RE.match(stem(r))
         if not m:
-            c.fail(r, f"{r}: stem is not STATION_SITE_YYYYMMDD_HHMMSS")
+            c.fail(r, f"{r}: stem is not STATION_SITE_YYYYMMDD_HHMMSS[_N]")
             continue
         d, t = m["date"], m["time"]
         expected = {
