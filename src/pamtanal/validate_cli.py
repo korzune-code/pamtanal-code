@@ -157,6 +157,9 @@ def main(argv=None) -> int:
         progress=_progress,
     )
 
+    for stream in (sys.stdout, sys.stderr):  # the summary has ≤ and ±, which a Windows console code page lacks
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     start = time.time()
     checks = run_checks(pkg, opt, only, on_check=lambda key: print(f"  {key} ...", flush=True))
     elapsed = time.time() - start

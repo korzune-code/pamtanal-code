@@ -118,7 +118,7 @@ SPECIES_COLS = [
 
 
 def _date(stem):
-    d, t = stem.split("_")[2:]
+    d, t = stem.split("_")[2:4]
     return f"{d[:4]}-{d[4:6]}-{d[6:]}", f"{t[:2]}:{t[2:4]}:{t[4:]}"
 
 
