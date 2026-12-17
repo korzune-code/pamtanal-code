@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-authors = [{ name = "The PAMtanal authors" }]
+authors = [{ name = "Lucas Korzune" }]
 keywords = ["bioacoustics", "passive acoustic monitoring", "Pantanal", "dataset", "sound event detection"]
 classifiers = [
     "Programming Language :: Python :: 3",

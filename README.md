@@ -156,6 +156,10 @@ on and across clip boundaries, a 59.99-s file, a trailing piece) and check each 
 fault. `tests/test_clips.py::test_matches_reference` compares the vectorised rule with the
 loop used to draw the paper's figures.
 
+## Citation
+
+Cite the PAMtanal dataset (https://doi.org/10.5281/zenodo.25289416) and, when you use these tools, this software: GitHub's "Cite this repository" button reads `CITATION.cff`, and each release is archived in Zenodo with its own DOI.
+
 ## License
 
 MIT. The dataset itself is released under CC BY 4.0.

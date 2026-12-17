@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below, together with the PAMtanal dataset."
+title: "pamtanal-code: validation and 3-s clip tools for the PAMtanal dataset"
+type: software
+authors:
+  - family-names: Korzune
+    given-names: Lucas
+    orcid: "https://orcid.org/0009-0008-1322-2653"
+license: MIT
+repository-code: "https://github.com/korzune-code/pamtanal-code"
+keywords:
+  - bioacoustics
+  - passive acoustic monitoring
+  - Pantanal
+  - dataset
+references:
+  - type: data
+    title: "PAMtanal: a multitaxon annotated acoustic dataset from passive acoustic monitoring in the Brazilian Pantanal"
+    authors:
+      - family-names: Korzune
+        given-names: Lucas
+      - name: "and coauthors"
+    doi: "10.5281/zenodo.25289416"
