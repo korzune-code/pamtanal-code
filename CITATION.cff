@@ -3,7 +3,9 @@ message: "If you use this software, please cite it as below, together with the P
 title: "pamtanal-code: validation and 3-s clip tools for the PAMtanal dataset"
 type: software
 authors:
-  - name: "The PAMtanal Authors"
+  - family-names: Korzune
+    given-names: Lucas
+    orcid: "https://orcid.org/0009-0008-1322-2653"
 license: MIT
 repository-code: "https://github.com/korzune-code/pamtanal-code"
 keywords:
