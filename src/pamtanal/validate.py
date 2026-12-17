@@ -339,7 +339,7 @@ def _check_species_table(pkg: Package, c: Check) -> None:
         "annotations": _first_column(sp, "annotations", "n_annotations"),
         "recordings": _first_column(sp, "recordings", "n_recordings"),
         "stations": _first_column(sp, "stations", "n_stations"),
-        "clips": _first_column(sp, "clips", "n_clips", "clips_3s", "3-s clips"),
+        "clips": _first_column(sp, "clips", "n_clips", "n_clips_3s", "clips_3s", "3-s clips"),
     }
     for row in sp.to_dict("records"):
         c.checked += 1
