@@ -6,6 +6,12 @@ authors:
   - family-names: Korzune
     given-names: Lucas
     orcid: "https://orcid.org/0009-0008-1322-2653"
+  - family-names: Ahad
+    given-names: Felipe Ribas
+    orcid: "https://orcid.org/0009-0003-7153-6179"
+  - family-names: Ventura
+    given-names: Thiago Meirelles
+    orcid: "https://orcid.org/0000-0002-3758-5466"
 license: MIT
 repository-code: "https://github.com/korzune-code/pamtanal-code"
 keywords:

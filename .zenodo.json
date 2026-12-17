@@ -7,10 +7,26 @@
       "name": "Korzune, Lucas",
       "orcid": "0009-0008-1322-2653",
       "affiliation": "Programa de Pós-Graduação em Computação Aplicada (PPGCOMP), Universidade Federal de Mato Grosso (UFMT); Computational Bioacoustics Research Unit (CO.BRA), Instituto Nacional de Pesquisa do Pantanal (INPP)"
+    },
+    {
+      "name": "Ahad, Felipe Ribas",
+      "orcid": "0009-0003-7153-6179",
+      "affiliation": "Programa de Pós-Graduação em Computação Aplicada (PPGCOMP), Universidade Federal de Mato Grosso (UFMT); Computational Bioacoustics Research Unit (CO.BRA), Instituto Nacional de Pesquisa do Pantanal (INPP)"
+    },
+    {
+      "name": "Ventura, Thiago Meirelles",
+      "orcid": "0000-0002-3758-5466",
+      "affiliation": "Instituto de Computação, Universidade Federal de Mato Grosso (UFMT); Computational Bioacoustics Research Unit (CO.BRA), Instituto Nacional de Pesquisa do Pantanal (INPP)"
     }
   ],
   "license": "MIT",
-  "keywords": ["bioacoustics", "passive acoustic monitoring", "Pantanal", "dataset", "sound event detection"],
+  "keywords": [
+    "bioacoustics",
+    "passive acoustic monitoring",
+    "Pantanal",
+    "dataset",
+    "sound event detection"
+  ],
   "related_identifiers": [
     {
       "identifier": "10.5281/zenodo.25289416",
