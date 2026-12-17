@@ -4,13 +4,17 @@
   "description": "<p>Tools that run on the released PAMtanal data package alone. <code>pamtanal-validate</code> runs the integrity and consistency checks of the technical validation; <code>pamtanal-clips</code> regenerates the 3-s clips and their label table, as a Python command-line tool, a window, and standalone executables for Windows, macOS and Linux.</p>",
   "creators": [
     {
-      "name": "Korzune, Lucas",
-      "orcid": "0009-0008-1322-2653",
-      "affiliation": "Programa de Pós-Graduação em Computação Aplicada (PPGCOMP), Universidade Federal de Mato Grosso (UFMT); Computational Bioacoustics Research Unit (CO.BRA), Instituto Nacional de Pesquisa do Pantanal (INPP)"
+      "name": "The PAMtanal Authors"
     }
   ],
   "license": "MIT",
-  "keywords": ["bioacoustics", "passive acoustic monitoring", "Pantanal", "dataset", "sound event detection"],
+  "keywords": [
+    "bioacoustics",
+    "passive acoustic monitoring",
+    "Pantanal",
+    "dataset",
+    "sound event detection"
+  ],
   "related_identifiers": [
     {
       "identifier": "10.5281/zenodo.25289416",
